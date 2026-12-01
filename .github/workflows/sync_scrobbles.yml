@@ -1,4 +1,4 @@
-name: Sync Last.fm Scrobbles to Neon
+name: Sync ListenBrainz Scrobbles to Neon
 
 on:
   schedule:
@@ -22,9 +22,9 @@ jobs:
       - name: Install dependencies
         run: pip install -r backend/requirements.txt
 
-      - name: Run Last.fm incremental sync
+      - name: Run ListenBrainz incremental sync
         env:
           DATABASE_URL: ${{ secrets.DATABASE_URL }}
-          LASTFM_API_KEY: ${{ secrets.LASTFM_API_KEY }}
-          LASTFM_USER: ${{ secrets.LASTFM_USER }}
-        run: python backend/sync_lastfm.py
+          LISTENBRAINZ_USER: ${{ secrets.LISTENBRAINZ_USER }}
+          LISTENBRAINZ_TOKEN: ${{ secrets.LISTENBRAINZ_TOKEN }}
+        run: python backend/sync_listenbrainz.py
