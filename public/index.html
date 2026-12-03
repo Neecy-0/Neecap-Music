@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Neecap Music · Behavioral & Cultural Analytics Studio</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500;700;800&family=Lora:wght@400;600;700&family=Oswald:wght@500;700&family=Playfair+Display:wght@600;700;800&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <header class="brand-header">
+        <div>
+          <h1>Neecap Workbench</h1>
+          <p id="connection-status" class="status-badge">Connecting to Neon...</p>
+        </div>
+        <button id="btn-export-png" class="btn-primary">Export PNG</button>
+      </header>
+
+      <div class="action-row">
+        <button id="btn-export-svg" class="btn-secondary">Export SVG</button>
+        <button id="btn-reload-db" class="btn-secondary">Refresh Data</button>
+      </div>
+
+      <section class="panel-group">
+        <h2>1. Global Data Scope</h2>
+        <div class="grid-2">
+          <label>
+            <span>Start Date (WITA)</span>
+            <input type="date" id="ctrl-start-date" />
+          </label>
+          <label>
+            <span>End Date (WITA)</span>
+            <input type="date" id="ctrl-end-date" />
+          </label>
+        </div>
+        <label>
+          <span>Primary Analytical Metric</span>
+          <select id="ctrl-metric-unit">
+            <option value="plays">Play Count (Scrobbles)</option>
+            <option value="minutes">Listening Duration (Minutes)</option>
+          </select>
+        </label>
+      </section>
+
+      <section class="panel-group">
+        <div class="panel-header-inline">
+          <h2>2. Visualization Blocks</h2>
+          <button id="btn-add-block" class="btn-accent-small">+ Add Block</button>
+        </div>
+        <p class="helper-text">Combine multiple dimensions and models into a single cohesive export canvas.</p>
+        <div id="block-list" class="block-list"></div>
+      </section>
+
+      <section class="panel-group">
+        <h2>3. Typography &amp; Palette</h2>
+        <label>
+          <span>Canvas Header Title</span>
+          <input type="text" id="ctrl-title" value="Behavioral & Cultural Listening Patterns" />
+        </label>
+        <label>
+          <span>Canvas Sub-header</span>
+          <input type="text" id="ctrl-subtitle" placeholder="Auto-generated period & metric summary" />
+        </label>
+
+        <label>
+          <span>Typography Pairing Preset</span>
+          <select id="ctrl-font-pairing">
+            <option value="swiss_editorial">Swiss Editorial (Space Grotesk / JetBrains Mono / Inter)</option>
+            <option value="academic_essay">Academic Essay (Playfair Display / Inter / Lora)</option>
+            <option value="telemetry_mono">Telemetry Console (JetBrains Mono / JetBrains Mono / Space Grotesk)</option>
+            <option value="neo_grotesque">Clean Neo-Grotesque (Inter / Inter / Inter)</option>
+            <option value="poster_condensed">Swiss Poster (Oswald / Space Grotesk / Plus Jakarta Sans)</option>
+            <option value="custom">Custom Combination</option>
+          </select>
+        </label>
+
+        <div class="grid-3">
+          <label>
+            <span>Header Font</span>
+            <select id="ctrl-font-header">
+              <option value="Space Grotesk">Space Grotesk</option>
+              <option value="Inter">Inter</option>
+              <option value="Playfair Display">Playfair Display</option>
+              <option value="Oswald">Oswald</option>
+              <option value="JetBrains Mono">JetBrains Mono</option>
+              <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+              <option value="Lora">Lora</option>
+            </select>
+          </label>
+          <label>
+            <span>Sub-header Font</span>
+            <select id="ctrl-font-subheader">
+              <option value="JetBrains Mono">JetBrains Mono</option>
+              <option value="Inter">Inter</option>
+              <option value="Space Grotesk">Space Grotesk</option>
+              <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+              <option value="Lora">Lora</option>
+              <option value="Playfair Display">Playfair Display</option>
+              <option value="Oswald">Oswald</option>
+            </select>
+          </label>
+          <label>
+            <span>Body / Content Font</span>
+            <select id="ctrl-font-body">
+              <option value="Inter">Inter</option>
+              <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
+              <option value="Lora">Lora</option>
+              <option value="Space Grotesk">Space Grotesk</option>
+              <option value="JetBrains Mono">JetBrains Mono</option>
+              <option value="Playfair Display">Playfair Display</option>
+              <option value="Oswald">Oswald</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="grid-3">
+          <label>
+            <span>Title Size</span>
+            <input type="number" id="ctrl-title-size" min="16" max="44" value="24" />
+          </label>
+          <label>
+            <span>Sub Size</span>
+            <input type="number" id="ctrl-subtitle-size" min="10" max="24" value="13" />
+          </label>
+          <label>
+            <span>Node Size</span>
+            <input type="number" id="ctrl-node-size" min="8" max="18" value="10" />
+          </label>
+        </div>
+
+        <div class="grid-4">
+          <label>
+            <span>Canvas BG</span>
+            <input type="color" id="ctrl-bg-color" value="#0B0F19" />
+          </label>
+          <label>
+            <span>Card BG</span>
+            <input type="color" id="ctrl-card-color" value="#121826" />
+          </label>
+          <label>
+            <span>Grid Line</span>
+            <input type="color" id="ctrl-border-color" value="#1E293B" />
+          </label>
+          <label>
+            <span>Single Node</span>
+            <input type="color" id="ctrl-single-color" value="#475569" />
+          </label>
+        </div>
+
+        <div class="grid-3">
+          <label>
+            <span>Primary Text</span>
+            <input type="color" id="ctrl-text-primary" value="#F8FAFC" />
+          </label>
+          <label>
+            <span>Secondary Text</span>
+            <input type="color" id="ctrl-text-secondary" value="#94A3B8" />
+          </label>
+          <label>
+            <span>Metric Suffix</span>
+            <input type="color" id="ctrl-text-count" value="#CBD5E1" />
+          </label>
+        </div>
+
+        <div class="grid-2">
+          <label>
+            <span>Play Count Suffix</span>
+            <input type="text" id="ctrl-suffix" value="x" maxlength="6" />
+          </label>
+          <label>
+            <span>Abbr. Length Limit</span>
+            <input type="number" id="ctrl-abbr-threshold" min="10" max="40" value="19" />
+          </label>
+        </div>
+
+        <label class="checkbox-row">
+          <input type="checkbox" id="ctrl-abbreviate" checked />
+          <span>Auto-abbreviate long artist names using initials (e.g. CAS, MCR)</span>
+        </label>
+      </section>
+
+      <section class="panel-group">
+        <div class="panel-header-inline">
+          <h2>4. Collision-Free Entity Colors</h2>
+          <div class="btn-group-inline">
+            <button id="btn-shuffle-colors" class="btn-secondary-small">Shuffle Colors</button>
+            <button id="btn-reset-solo" class="btn-secondary-small">Show All</button>
+          </div>
+        </div>
+        <p class="helper-text">28 prototype swatches plus golden-angle generator. Click Solo to isolate trajectories.</p>
+        <div id="entity-color-list" class="entity-color-list"></div>
+      </section>
+
+      <section class="panel-group">
+        <h2>5. Cloud Presets (Cross-Device)</h2>
+        <div class="grid-2">
+          <input type="text" id="ctrl-preset-name" placeholder="Workbench preset name" />
+          <input type="password" id="ctrl-admin-pin" placeholder="Admin PIN" />
+        </div>
+        <div class="grid-2">
+          <button id="btn-save-preset" class="btn-primary">Save to Neon</button>
+          <select id="ctrl-saved-presets">
+            <option value="">Load saved preset...</option>
+          </select>
+        </div>
+      </section>
+    </aside>
+
+    <main class="canvas-stage">
+      <div id="svg-container" class="svg-container">
+        <svg id="workbench-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+      </div>
+      <div id="chart-tooltip" class="tooltip hidden"></div>
+    </main>
+  </div>
+
+  <script type="module" src="/js/app.js"></script>
+</body>
+</html>
