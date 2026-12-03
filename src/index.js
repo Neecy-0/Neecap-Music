@@ -2,14 +2,9 @@ import { neon } from "@neondatabase/serverless";
 
 const CORS_HEADERS = {
   "Access-Control-Allow-Origin": "*",
-  "Access-Control-Allow-Methods": "GET, POST, DELETE, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, X-Admin-Pin"
+  "Access-Control-Allow-Methods": "GET, POST, PUT, DELETE, OPTIONS",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
-
-const ALLOWED_ARTWORK_HOSTS = new Set([
-  "coverartarchive.org",
-  "archive.org"
-]);
 
 function jsonResponse(data, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(data), {
@@ -17,540 +12,773 @@ function jsonResponse(data, status = 200, extraHeaders = {}) {
     headers: {
       "Content-Type": "application/json; charset=utf-8",
       ...CORS_HEADERS,
-      ...extraHeaders
-    }
+      ...extraHeaders,
+    },
   });
 }
 
-function safeError(publicMessage, status = 500, internalErr = null) {
-  if (internalErr) {
-    console.error("[NeecapEdgeError]", internalErr);
+function getSql(env) {
+  if (!env || !env.DATABASE_URL) {
+    throw new Error("DATABASE_URL secret is not configured in Cloudflare Workers.");
   }
-  return jsonResponse({ error: publicMessage }, status);
+  return neon(env.DATABASE_URL);
 }
 
-function isAuthorizedAdmin(request, env) {
-  const configuredPin = (env.ADMIN_PIN || "").trim();
-  if (!configuredPin) return false;
-  const providedPin = (request.headers.get("X-Admin-Pin") || "").trim();
-  return providedPin.length > 0 && providedPin === configuredPin;
+async function runQuery(sql, text, params = []) {
+  if (typeof sql.query === "function") {
+    return await sql.query(text, params);
+  }
+  return await sql(text, params);
 }
 
-function isAllowedArtworkUrl(rawUrl) {
-  try {
-    const parsed = new URL(rawUrl);
-    if (parsed.protocol !== "https:" && parsed.protocol !== "http:") return false;
-    const host = parsed.hostname.toLowerCase();
-    for (const allowed of ALLOWED_ARTWORK_HOSTS) {
-      if (host === allowed || host.endsWith(`.${allowed}`)) {
-        return true;
-      }
+function parseDateParam(val) {
+  if (!val) return null;
+  const trimmed = String(val).trim();
+  if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) {
+    return trimmed;
+  }
+  return null;
+}
+
+function resolveDateRange(url) {
+  const fromParam = parseDateParam(url.searchParams.get("from") || url.searchParams.get("start"));
+  const toParam = parseDateParam(url.searchParams.get("to") || url.searchParams.get("end"));
+  const daysParam = url.searchParams.get("days");
+
+  if (fromParam || toParam) {
+    return { from: fromParam, to: toParam };
+  }
+
+  if (daysParam && daysParam !== "all") {
+    const days = parseInt(daysParam, 10);
+    if (!Number.isNaN(days) && days > 0 && days <= 3650) {
+      const now = new Date();
+      const makassarNow = new Date(now.getTime() + 8 * 60 * 60 * 1000);
+      const toStr = makassarNow.toISOString().slice(0, 10);
+      const fromDate = new Date(makassarNow.getTime() - (days - 1) * 24 * 60 * 60 * 1000);
+      const fromStr = fromDate.toISOString().slice(0, 10);
+      return { from: fromStr, to: toStr };
     }
-    return false;
-  } catch {
-    return false;
   }
+
+  return { from: null, to: null };
 }
 
-function arrayBufferToBase64(buffer) {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode.apply(null, chunk);
+function buildWhereClause(filters, startIndex = 1) {
+  const conditions = [];
+  const params = [];
+  let idx = startIndex;
+
+  if (filters.from) {
+    conditions.push(`s.played_date >= $${idx}::date`);
+    params.push(filters.from);
+    idx += 1;
   }
-  return btoa(binary);
+  if (filters.to) {
+    conditions.push(`s.played_date <= $${idx}::date`);
+    params.push(filters.to);
+    idx += 1;
+  }
+  if (filters.artist) {
+    conditions.push(`LOWER(s.artist_name) = LOWER($${idx})`);
+    params.push(filters.artist.trim());
+    idx += 1;
+  }
+  if (filters.track) {
+    conditions.push(`LOWER(s.track_name) = LOWER($${idx})`);
+    params.push(filters.track.trim());
+    idx += 1;
+  }
+  if (filters.album) {
+    conditions.push(`LOWER(COALESCE(s.album_name, '')) = LOWER($${idx})`);
+    params.push(filters.album.trim());
+    idx += 1;
+  }
+  if (filters.q) {
+    conditions.push(
+      `(s.artist_name ILIKE $${idx} OR s.track_name ILIKE $${idx} OR COALESCE(s.album_name, '') ILIKE $${idx})`
+    );
+    params.push(`%${filters.q.trim()}%`);
+    idx += 1;
+  }
+
+  const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(" AND ")}` : "";
+  return { whereSql, params, nextIndex: idx };
 }
 
-async function handleHealthAndOverview(sql) {
-  const [overview] = await sql`
-    SELECT
-      COUNT(*)::INT AS total_scrobbles,
-      COUNT(DISTINCT LOWER(artist_name))::INT AS total_artists,
-      COUNT(DISTINCT LOWER(NULLIF(TRIM(album_name), '')))::INT AS total_albums,
-      COUNT(DISTINCT LOWER(track_name))::INT AS total_tracks,
-      MIN(played_date)::TEXT AS earliest_scrobble,
-      MAX(played_date)::TEXT AS latest_scrobble,
-      COUNT(DISTINCT played_date)::INT AS active_days,
-      COUNT(*) FILTER (WHERE recording_mbid IS NOT NULL)::INT AS with_recording_mbid,
-      COUNT(*) FILTER (WHERE artist_mbid IS NOT NULL)::INT AS with_artist_mbid,
-      COUNT(*) FILTER (WHERE release_mbid IS NOT NULL)::INT AS with_release_mbid
-    FROM scrobbles;
-  `;
+function escapeCsvCell(value) {
+  if (value === null || value === undefined) {
+    return "";
+  }
+  const str = String(value);
+  if (str.includes('"') || str.includes(",") || str.includes("\n") || str.includes("\r")) {
+    return `"${str.replace(/"/g, '""')}"`;
+  }
+  return str;
+}
 
-  const [artStats] = await sql`
-    SELECT
-      COUNT(*)::INT AS total_releases,
-      COUNT(*) FILTER (WHERE cover_art_url IS NOT NULL)::INT AS releases_with_artwork
-    FROM release_metadata;
-  `;
+function rowsToCsv(rows) {
+  const headers = [
+    "id",
+    "listened_at",
+    "played_date",
+    "artist_name",
+    "track_name",
+    "album_name",
+    "duration_ms",
+    "primary_genre",
+    "country_code",
+    "release_year",
+    "recording_mbid",
+    "release_mbid",
+    "artist_mbid",
+    "source",
+  ];
+  const lines = [headers.join(",")];
+  for (const row of rows) {
+    const line = headers.map((key) => escapeCsvCell(row[key])).join(",");
+    lines.push(line);
+  }
+  return lines.join("\n");
+}
 
-  const [lastSync] = await sql`
-    SELECT id, source, started_at, finished_at, fetched_count, inserted_count, status
-    FROM sync_logs
-    ORDER BY id DESC
-    LIMIT 1;
-  `;
+async function handleHealth(env) {
+  const sql = getSql(env);
+  const countRows = await runQuery(
+    sql,
+    `SELECT
+       COUNT(*)::int AS total_scrobbles,
+       COUNT(DISTINCT LOWER(artist_name))::int AS unique_artists,
+       MIN(played_date)::text AS earliest_date,
+       MAX(played_date)::text AS latest_date
+     FROM scrobbles`
+  );
+
+  let lastSync = null;
+  try {
+    const syncRows = await runQuery(
+      sql,
+      `SELECT id, source, started_at, finished_at, fetched_count, inserted_count, status
+       FROM sync_logs
+       ORDER BY id DESC
+       LIMIT 1`
+    );
+    lastSync = syncRows[0] || null;
+  } catch (_err) {
+    lastSync = null;
+  }
+
+  const stats = countRows[0] || {
+    total_scrobbles: 0,
+    unique_artists: 0,
+    earliest_date: null,
+    latest_date: null,
+  };
 
   return jsonResponse({
     status: "ok",
-    overview,
-    artwork: artStats || { total_releases: 0, releases_with_artwork: 0 },
-    last_sync: lastSync || null
+    service: "neecap-music-worker",
+    database: "connected",
+    timezone: "Asia/Makassar",
+    ...stats,
+    last_sync: lastSync,
+    timestamp: new Date().toISOString(),
   });
 }
 
-async function handleDashboardSummary(sql, url) {
-  // Default: Last 7 calendar days in Asia/Makassar (WITA, UTC+8) including today
-  const endParam = url.searchParams.get("end");
-  const nowWita = new Date(Date.now() + 8 * 3600 * 1000);
-  const endDate = endParam || nowWita.toISOString().slice(0, 10);
-  const endObj = new Date(`${endDate}T00:00:00Z`);
-  const startObj = new Date(endObj.getTime() - 6 * 86400000);
-  const startDate = startObj.toISOString().slice(0, 10);
+async function handleScrobbles(url, env) {
+  const sql = getSql(env);
+  const range = resolveDateRange(url);
+  const limitRaw = parseInt(url.searchParams.get("limit") || "2500", 10);
+  const offsetRaw = parseInt(url.searchParams.get("offset") || "0", 10);
+  const limit = Number.isNaN(limitRaw) ? 2500 : Math.min(Math.max(limitRaw, 1), 10000);
+  const offset = Number.isNaN(offsetRaw) ? 0 : Math.max(offsetRaw, 0);
 
-  const [summary] = await sql`
+  const filters = {
+    from: range.from,
+    to: range.to,
+    artist: url.searchParams.get("artist"),
+    track: url.searchParams.get("track"),
+    album: url.searchParams.get("album"),
+    q: url.searchParams.get("q"),
+  };
+
+  const { whereSql, params, nextIndex } = buildWhereClause(filters, 1);
+
+  const countQuery = `SELECT COUNT(*)::int AS total FROM scrobbles s ${whereSql}`;
+  const countRes = await runQuery(sql, countQuery, params);
+  const total = countRes[0]?.total || 0;
+
+  const dataQuery = `
     SELECT
-      COUNT(*)::INT AS total_plays,
-      COUNT(DISTINCT LOWER(artist_name))::INT AS unique_artists,
-      COUNT(DISTINCT LOWER(track_name))::INT AS unique_tracks,
-      COUNT(DISTINCT LOWER(NULLIF(TRIM(album_name), '')))::INT AS unique_albums,
-      COUNT(DISTINCT played_date)::INT AS listening_days,
-      COALESCE(SUM(duration_ms), 0)::BIGINT AS total_duration_ms,
-      COUNT(*) FILTER (WHERE duration_ms IS NOT NULL)::INT AS tracks_with_duration
-    FROM scrobbles
-    WHERE played_date BETWEEN ${startDate}::DATE AND ${endDate}::DATE;
+      s.id,
+      s.listened_at,
+      s.played_date::text AS played_date,
+      s.track_name,
+      s.artist_name,
+      s.album_name,
+      COALESCE(s.duration_ms, tm.duration_ms) AS duration_ms,
+      s.recording_mbid,
+      s.release_mbid,
+      s.release_group_mbid,
+      s.artist_mbid,
+      s.source,
+      ap.primary_genre,
+      ap.genres AS artist_genres,
+      ap.country_code,
+      ap.area_name,
+      ap.artist_type,
+      rm.release_year,
+      rm.cover_art_thumb_250,
+      rm.cover_art_thumb_500,
+      rm.cover_art_url
+    FROM scrobbles s
+    LEFT JOIN LATERAL (
+      SELECT primary_genre, genres, country_code, area_name, artist_type
+      FROM artist_profiles ap
+      WHERE (s.artist_mbid IS NOT NULL AND ap.artist_mbid = s.artist_mbid)
+         OR LOWER(ap.artist_name) = LOWER(s.artist_name)
+      ORDER BY CASE WHEN s.artist_mbid IS NOT NULL AND ap.artist_mbid = s.artist_mbid THEN 0 ELSE 1 END
+      LIMIT 1
+    ) ap ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT release_year, cover_art_thumb_250, cover_art_thumb_500, cover_art_url
+      FROM release_metadata rm
+      WHERE (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
+         OR (s.album_name IS NOT NULL AND LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
+      ORDER BY CASE WHEN s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid THEN 0 ELSE 1 END
+      LIMIT 1
+    ) rm ON TRUE
+    LEFT JOIN LATERAL (
+      SELECT duration_ms
+      FROM track_metadata tm
+      WHERE (s.recording_mbid IS NOT NULL AND tm.recording_mbid = s.recording_mbid)
+         OR (LOWER(tm.artist_name) = LOWER(s.artist_name) AND LOWER(tm.track_name) = LOWER(s.track_name))
+      LIMIT 1
+    ) tm ON TRUE
+    ${whereSql}
+    ORDER BY s.listened_at DESC
+    LIMIT $${nextIndex} OFFSET $${nextIndex + 1}
   `;
 
-  const dailyActivity = await sql`
+  const rows = await runQuery(sql, dataQuery, [...params, limit, offset]);
+
+  return jsonResponse({
+    scrobbles: rows,
+    total,
+    limit,
+    offset,
+  });
+}
+
+async function handleDashboard(url, env) {
+  const sql = getSql(env);
+  const range = resolveDateRange(url);
+  const { whereSql, params } = buildWhereClause(range, 1);
+
+  const summarySql = `
     SELECT
-      d.day::DATE::TEXT AS date,
-      COALESCE(COUNT(s.id), 0)::INT AS plays,
-      COALESCE(SUM(s.duration_ms), 0)::BIGINT AS duration_ms
-    FROM generate_series(${startDate}::DATE, ${endDate}::DATE, '1 day'::INTERVAL) AS d(day)
-    LEFT JOIN scrobbles s ON s.played_date = d.day::DATE
-    GROUP BY d.day
-    ORDER BY d.day ASC;
+      COUNT(*)::int AS total_scrobbles,
+      COUNT(DISTINCT LOWER(s.artist_name))::int AS unique_artists,
+      COUNT(DISTINCT LOWER(s.artist_name) || '::' || LOWER(s.track_name))::int AS unique_tracks,
+      COUNT(DISTINCT LOWER(s.artist_name) || '::' || LOWER(COALESCE(NULLIF(TRIM(s.album_name), ''), 'Single')))::int AS unique_albums,
+      COALESCE(SUM(COALESCE(s.duration_ms, 210000)), 0)::bigint AS total_duration_ms,
+      COUNT(DISTINCT s.played_date)::int AS active_days,
+      MIN(s.played_date)::text AS earliest_date,
+      MAX(s.played_date)::text AS latest_date
+    FROM scrobbles s
+    ${whereSql}
   `;
 
-  const topArtists = await sql`
+  const topArtistsSql = `
     SELECT
-      MIN(s.artist_name) AS artist_name,
-      COUNT(*)::INT AS plays,
-      COALESCE(SUM(s.duration_ms), 0)::BIGINT AS duration_ms,
+      MAX(s.artist_name) AS artist_name,
+      COUNT(*)::int AS play_count,
+      COALESCE(SUM(COALESCE(s.duration_ms, 210000)), 0)::bigint AS total_duration_ms,
       MAX(ap.primary_genre) AS primary_genre,
       MAX(ap.country_code) AS country_code
     FROM scrobbles s
     LEFT JOIN artist_profiles ap
-      ON (s.artist_mbid IS NOT NULL AND ap.artist_mbid = s.artist_mbid)
-      OR LOWER(ap.artist_name) = LOWER(s.artist_name)
-    WHERE s.played_date BETWEEN ${startDate}::DATE AND ${endDate}::DATE
+      ON LOWER(ap.artist_name) = LOWER(s.artist_name)
+    ${whereSql}
     GROUP BY LOWER(s.artist_name)
-    ORDER BY plays DESC, artist_name ASC
-    LIMIT 10;
+    ORDER BY play_count DESC, artist_name ASC
+    LIMIT 25
   `;
 
-  const topAlbums = await sql`
+  const topTracksSql = `
     SELECT
-      MIN(s.album_name) AS album_name,
-      MIN(s.artist_name) AS artist_name,
-      COUNT(*)::INT AS plays,
-      MAX(rm.cover_art_thumb_500) AS cover_art_url,
-      MAX(rm.release_year) AS release_year
+      MAX(s.track_name) AS track_name,
+      MAX(s.artist_name) AS artist_name,
+      MAX(s.album_name) AS album_name,
+      COUNT(*)::int AS play_count,
+      COALESCE(SUM(COALESCE(s.duration_ms, 210000)), 0)::bigint AS total_duration_ms,
+      MAX(rm.cover_art_thumb_250) AS cover_art_thumb_250,
+      MAX(s.release_mbid) AS release_mbid
     FROM scrobbles s
     LEFT JOIN release_metadata rm
       ON (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
-      OR (LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
-    WHERE s.played_date BETWEEN ${startDate}::DATE AND ${endDate}::DATE
-      AND s.album_name IS NOT NULL
-      AND TRIM(s.album_name) <> ''
-    GROUP BY LOWER(s.artist_name), LOWER(s.album_name)
-    ORDER BY plays DESC
-    LIMIT 10;
-  `;
-
-  const topTracks = await sql`
-    SELECT
-      MIN(s.track_name) AS track_name,
-      MIN(s.artist_name) AS artist_name,
-      MIN(s.album_name) AS album_name,
-      COUNT(*)::INT AS plays,
-      MAX(rm.cover_art_thumb_250) AS cover_art_url
-    FROM scrobbles s
-    LEFT JOIN release_metadata rm
-      ON (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
-      OR (LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
-    WHERE s.played_date BETWEEN ${startDate}::DATE AND ${endDate}::DATE
+      OR (s.album_name IS NOT NULL AND LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
+    ${whereSql}
     GROUP BY LOWER(s.artist_name), LOWER(s.track_name)
-    ORDER BY plays DESC
-    LIMIT 10;
+    ORDER BY play_count DESC, track_name ASC
+    LIMIT 25
   `;
 
-  const hourlyPattern = await sql`
+  const topAlbumsSql = `
     SELECT
-      EXTRACT(HOUR FROM (listened_at AT TIME ZONE 'Asia/Makassar'))::INT AS hour,
-      COUNT(*)::INT AS plays
-    FROM scrobbles
-    WHERE played_date BETWEEN ${startDate}::DATE AND ${endDate}::DATE
-    GROUP BY hour
-    ORDER BY hour ASC;
-  `;
-
-  const recentListening = await sql`
-    SELECT
-      s.id,
-      s.listened_at,
-      s.played_date::TEXT AS played_date,
-      s.track_name,
-      s.artist_name,
-      s.album_name,
-      rm.cover_art_thumb_250 AS cover_art_url
+      COALESCE(NULLIF(TRIM(MAX(s.album_name)), ''), 'Single / Unspecified') AS album_name,
+      MAX(s.artist_name) AS artist_name,
+      COUNT(*)::int AS play_count,
+      MAX(rm.cover_art_thumb_250) AS cover_art_thumb_250,
+      MAX(rm.release_year) AS release_year,
+      MAX(s.release_mbid) AS release_mbid
     FROM scrobbles s
     LEFT JOIN release_metadata rm
       ON (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
-      OR (LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
-    ORDER BY s.listened_at DESC
-    LIMIT 20;
+      OR (s.album_name IS NOT NULL AND LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
+    ${whereSql}
+    GROUP BY LOWER(s.artist_name), LOWER(COALESCE(NULLIF(TRIM(s.album_name), ''), 'Single / Unspecified'))
+    ORDER BY play_count DESC, album_name ASC
+    LIMIT 25
   `;
 
+  const dailySeriesSql = `
+    SELECT
+      s.played_date::text AS played_date,
+      COUNT(*)::int AS play_count,
+      COUNT(DISTINCT LOWER(s.artist_name))::int AS unique_artists,
+      COALESCE(SUM(COALESCE(s.duration_ms, 210000)), 0)::bigint AS total_duration_ms
+    FROM scrobbles s
+    ${whereSql}
+    GROUP BY s.played_date
+    ORDER BY s.played_date ASC
+  `;
+
+  const hourlySql = `
+    SELECT
+      EXTRACT(HOUR FROM (s.listened_at AT TIME ZONE 'Asia/Makassar'))::int AS hour_of_day,
+      COUNT(*)::int AS play_count
+    FROM scrobbles s
+    ${whereSql}
+    GROUP BY hour_of_day
+    ORDER BY hour_of_day ASC
+  `;
+
+  const weekdaySql = `
+    SELECT
+      EXTRACT(DOW FROM (s.listened_at AT TIME ZONE 'Asia/Makassar'))::int AS day_of_week,
+      COUNT(*)::int AS play_count
+    FROM scrobbles s
+    ${whereSql}
+    GROUP BY day_of_week
+    ORDER BY day_of_week ASC
+  `;
+
+  const genresSql = `
+    SELECT
+      COALESCE(NULLIF(TRIM(ap.primary_genre), ''), 'Unclassified') AS genre,
+      COUNT(*)::int AS play_count
+    FROM scrobbles s
+    LEFT JOIN artist_profiles ap
+      ON LOWER(ap.artist_name) = LOWER(s.artist_name)
+    ${whereSql}
+    GROUP BY genre
+    ORDER BY play_count DESC
+    LIMIT 15
+  `;
+
+  const [
+    summaryRows,
+    topArtists,
+    topTracks,
+    topAlbums,
+    dailySeries,
+    hourlyDistribution,
+    weekdayDistribution,
+    genreDistribution,
+  ] = await Promise.all([
+    runQuery(sql, summarySql, params),
+    runQuery(sql, topArtistsSql, params),
+    runQuery(sql, topTracksSql, params),
+    runQuery(sql, topAlbumsSql, params),
+    runQuery(sql, dailySeriesSql, params),
+    runQuery(sql, hourlySql, params),
+    runQuery(sql, weekdaySql, params),
+    runQuery(sql, genresSql, params),
+  ]);
+
   return jsonResponse({
-    period: {
-      start_date: startDate,
-      end_date: endDate,
-      timezone: "Asia/Makassar (UTC+8)"
-    },
-    summary,
-    daily_activity: dailyActivity,
+    range,
+    summary: summaryRows[0] || {},
     top_artists: topArtists,
-    top_albums: topAlbums,
     top_tracks: topTracks,
-    hourly_pattern: hourlyPattern,
-    recent_listening: recentListening
+    top_albums: topAlbums,
+    daily_series: dailySeries,
+    hourly_distribution: hourlyDistribution,
+    weekday_distribution: weekdayDistribution,
+    genre_distribution: genreDistribution,
   });
 }
 
-async function handleScrobblesQuery(sql, url) {
-  const start = url.searchParams.get("start");
-  const end = url.searchParams.get("end");
-  const search = (url.searchParams.get("search") || "").trim();
-  const limitParam = url.searchParams.get("limit");
-  const offsetParam = url.searchParams.get("offset");
+async function handleExplorer(url, env) {
+  const sql = getSql(env);
+  const range = resolveDateRange(url);
+  const page = Math.max(parseInt(url.searchParams.get("page") || "1", 10) || 1, 1);
+  const pageSize = Math.min(Math.max(parseInt(url.searchParams.get("pageSize") || "50", 10) || 50, 10), 250);
+  const offset = (page - 1) * pageSize;
 
-  const usePagination = limitParam !== null;
-  const limit = usePagination ? Math.min(Math.max(parseInt(limitParam, 10) || 100, 1), 5000) : 15000;
-  const offset = usePagination ? Math.max(parseInt(offsetParam, 10) || 0, 0) : 0;
-  const searchPattern = search ? `%${search}%` : null;
+  const sortMap = {
+    listened_at: "s.listened_at",
+    artist_name: "LOWER(s.artist_name)",
+    track_name: "LOWER(s.track_name)",
+    album_name: "LOWER(COALESCE(s.album_name, ''))",
+    duration_ms: "COALESCE(s.duration_ms, 0)",
+  };
+  const sortByParam = url.searchParams.get("sortBy") || "listened_at";
+  const sortColumn = sortMap[sortByParam] || "s.listened_at";
+  const sortDir = (url.searchParams.get("sortDir") || "desc").toLowerCase() === "asc" ? "ASC" : "DESC";
 
-  const rows = await sql`
-    SELECT
-      s.id,
-      s.listened_at,
-      s.played_date::TEXT AS played_date,
-      s.track_name,
-      s.artist_name,
-      s.album_name,
-      s.duration_ms,
-      s.artist_mbid,
-      s.recording_mbid,
-      s.release_mbid,
-      ap.country_code,
-      ap.primary_genre,
-      ap.genres AS artist_genres,
-      rm.release_year,
-      rm.cover_art_thumb_250 AS cover_art_thumb,
-      rm.cover_art_thumb_500 AS cover_art_url
-    FROM scrobbles s
-    LEFT JOIN artist_profiles ap
-      ON (s.artist_mbid IS NOT NULL AND ap.artist_mbid = s.artist_mbid)
-      OR LOWER(ap.artist_name) = LOWER(s.artist_name)
-    LEFT JOIN release_metadata rm
-      ON (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
-      OR (LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
-    WHERE (${start}::DATE IS NULL OR s.played_date >= ${start}::DATE)
-      AND (${end}::DATE IS NULL OR s.played_date <= ${end}::DATE)
-      AND (
-        ${searchPattern}::TEXT IS NULL
-        OR s.artist_name ILIKE ${searchPattern}
-        OR s.track_name ILIKE ${searchPattern}
-        OR COALESCE(s.album_name, '') ILIKE ${searchPattern}
-      )
-    ORDER BY s.listened_at DESC
-    LIMIT ${limit}
-    OFFSET ${offset};
-  `;
+  const filters = {
+    from: range.from,
+    to: range.to,
+    q: url.searchParams.get("q"),
+    artist: url.searchParams.get("artist"),
+  };
+  const { whereSql, params, nextIndex } = buildWhereClause(filters, 1);
+
+  const countRows = await runQuery(sql, `SELECT COUNT(*)::int AS total FROM scrobbles s ${whereSql}`, params);
+  const total = countRows[0]?.total || 0;
+
+  const rows = await runQuery(
+    sql,
+    `SELECT
+       s.id,
+       s.listened_at,
+       s.played_date::text AS played_date,
+       s.artist_name,
+       s.track_name,
+       s.album_name,
+       s.duration_ms,
+       s.recording_mbid,
+       s.release_mbid,
+       s.artist_mbid,
+       s.source,
+       ap.primary_genre,
+       ap.country_code,
+       rm.release_year,
+       rm.cover_art_thumb_250
+     FROM scrobbles s
+     LEFT JOIN artist_profiles ap ON LOWER(ap.artist_name) = LOWER(s.artist_name)
+     LEFT JOIN release_metadata rm
+       ON (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
+       OR (s.album_name IS NOT NULL AND LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
+     ${whereSql}
+     ORDER BY ${sortColumn} ${sortDir}, s.id DESC
+     LIMIT $${nextIndex} OFFSET $${nextIndex + 1}`,
+    [...params, pageSize, offset]
+  );
 
   return jsonResponse({
-    count: rows.length,
-    scrobbles: rows
+    rows,
+    total,
+    page,
+    pageSize,
+    totalPages: Math.max(Math.ceil(total / pageSize), 1),
   });
 }
 
-async function handleArtworkProxy(request, url) {
-  const targetUrl = url.searchParams.get("url");
-  const encodeBase64 = url.searchParams.get("format") === "base64";
+async function handleExport(url, env) {
+  const sql = getSql(env);
+  const format = (url.searchParams.get("format") || "csv").toLowerCase();
+  const range = resolveDateRange(url);
+  const filters = {
+    from: range.from,
+    to: range.to,
+    q: url.searchParams.get("q"),
+    artist: url.searchParams.get("artist"),
+  };
+  const { whereSql, params } = buildWhereClause(filters, 1);
 
-  if (!targetUrl || !isAllowedArtworkUrl(targetUrl)) {
-    return safeError("Invalid or disallowed artwork URL.", 400);
-  }
+  const rows = await runQuery(
+    sql,
+    `SELECT
+       s.id,
+       s.listened_at,
+       s.played_date::text AS played_date,
+       s.artist_name,
+       s.track_name,
+       s.album_name,
+       s.duration_ms,
+       ap.primary_genre,
+       ap.country_code,
+       rm.release_year,
+       s.recording_mbid,
+       s.release_mbid,
+       s.artist_mbid,
+       s.source
+     FROM scrobbles s
+     LEFT JOIN artist_profiles ap ON LOWER(ap.artist_name) = LOWER(s.artist_name)
+     LEFT JOIN release_metadata rm
+       ON (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
+       OR (s.album_name IS NOT NULL AND LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
+     ${whereSql}
+     ORDER BY s.listened_at DESC
+     LIMIT 25000`,
+    params
+  );
 
-  const cache = caches.default;
-  const cacheKey = new Request(url.toString(), { method: "GET" });
-  const cachedResp = await cache.match(cacheKey);
-  if (cachedResp) {
-    return cachedResp;
-  }
+  const dateTag = new Date().toISOString().slice(0, 10);
 
-  const upstream = await fetch(targetUrl, {
-    headers: {
-      "User-Agent": "NeecapMusic/1.0 (Personal Music Analytics Studio)"
-    },
-    redirect: "follow"
-  });
-
-  if (!upstream.ok) {
-    return safeError("Upstream artwork unavailable.", upstream.status === 404 ? 404 : 502);
-  }
-
-  const contentType = upstream.headers.get("Content-Type") || "image/jpeg";
-  const buffer = await upstream.arrayBuffer();
-
-  let response;
-  if (encodeBase64) {
-    const b64 = arrayBufferToBase64(buffer);
-    response = jsonResponse(
-      { dataUrl: `data:${contentType};base64,${b64}` },
-      200,
-      { "Cache-Control": "public, max-age=2592000" }
-    );
-  } else {
-    response = new Response(buffer, {
-      status: 200,
-      headers: {
-        "Content-Type": contentType,
-        "Cache-Control": "public, max-age=2592000",
-        ...CORS_HEADERS
-      }
-    });
-  }
-
-  await cache.put(cacheKey, response.clone());
-  return response;
-}
-
-async function handleDataExport(sql, url) {
-  const format = (url.searchParams.get("format") || "json").toLowerCase();
-  const start = url.searchParams.get("start");
-  const end = url.searchParams.get("end");
-
-  const rows = await sql`
-    SELECT
-      s.listened_at,
-      s.played_date::TEXT AS played_date,
-      s.artist_name,
-      s.track_name,
-      s.album_name,
-      s.duration_ms,
-      s.artist_mbid,
-      s.recording_mbid,
-      s.release_mbid,
-      ap.country_code,
-      ap.primary_genre,
-      rm.release_year,
-      rm.cover_art_thumb_500 AS cover_art_url
-    FROM scrobbles s
-    LEFT JOIN artist_profiles ap
-      ON (s.artist_mbid IS NOT NULL AND ap.artist_mbid = s.artist_mbid)
-      OR LOWER(ap.artist_name) = LOWER(s.artist_name)
-    LEFT JOIN release_metadata rm
-      ON (s.release_mbid IS NOT NULL AND rm.release_mbid = s.release_mbid)
-      OR (LOWER(rm.artist_name) = LOWER(s.artist_name) AND LOWER(rm.album_title) = LOWER(s.album_name))
-    WHERE (${start}::DATE IS NULL OR s.played_date >= ${start}::DATE)
-      AND (${end}::DATE IS NULL OR s.played_date <= ${end}::DATE)
-    ORDER BY s.listened_at DESC;
-  `;
-
-  if (format === "csv") {
-    const headers = [
-      "listened_at",
-      "played_date",
-      "artist_name",
-      "track_name",
-      "album_name",
-      "duration_ms",
-      "artist_mbid",
-      "recording_mbid",
-      "release_mbid",
-      "country_code",
-      "primary_genre",
-      "release_year",
-      "cover_art_url"
-    ];
-    const escapeCsv = (val) => {
-      if (val === null || val === undefined) return "";
-      const str = String(val);
-      if (str.includes('"') || str.includes(",") || str.includes("
-")) {
-        return `"${str.replace(/"/g, '""')}"`;
-      }
-      return str;
-    };
-    const csvLines = [headers.join(",")];
-    for (const row of rows) {
-      csvLines.push(headers.map((h) => escapeCsv(row[h])).join(","));
-    }
-    return new Response(csvLines.join("
-"), {
-      status: 200,
-      headers: {
-        "Content-Type": "text/csv; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="neecap-scrobbles-export.csv"',
-        ...CORS_HEADERS
-      }
-    });
-  }
-
-  return new Response(
-    JSON.stringify({ schema_version: 1, exported_at: new Date().toISOString(), count: rows.length, scrobbles: rows }, null, 2),
-    {
+  if (format === "json") {
+    return new Response(JSON.stringify(rows, null, 2), {
       status: 200,
       headers: {
         "Content-Type": "application/json; charset=utf-8",
-        "Content-Disposition": 'attachment; filename="neecap-scrobbles-export.json"',
-        ...CORS_HEADERS
+        "Content-Disposition": `attachment; filename="neecap-scrobbles-${dateTag}.json"`,
+        ...CORS_HEADERS,
+      },
+    });
+  }
+
+  const csvBody = rowsToCsv(rows);
+  return new Response(csvBody, {
+    status: 200,
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="neecap-scrobbles-${dateTag}.csv"`,
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+async function handleArtworkProxy(url) {
+  const releaseMbid = (url.searchParams.get("release_mbid") || "").trim();
+  const rawUrl = (url.searchParams.get("url") || "").trim();
+  const size = (url.searchParams.get("size") || "250").trim();
+
+  let targetUrl = "";
+
+  if (releaseMbid && /^[0-9a-f-]{36}$/i.test(releaseMbid)) {
+    const suffix = size === "500" ? "-500" : size === "front" ? "" : "-250";
+    targetUrl = `https://coverartarchive.org/release/${releaseMbid}/front${suffix}`;
+  } else if (rawUrl) {
+    try {
+      const parsed = new URL(rawUrl);
+      const allowedHosts = ["coverartarchive.org", "archive.org"];
+      const isAllowed =
+        parsed.protocol === "https:" &&
+        allowedHosts.some((host) => parsed.hostname === host || parsed.hostname.endsWith(`.${host}`));
+      if (!isAllowed) {
+        return jsonResponse({ error: "Artwork host is not allowed." }, 400);
       }
+      targetUrl = parsed.toString();
+    } catch (_err) {
+      return jsonResponse({ error: "Invalid artwork URL." }, 400);
     }
+  } else {
+    return jsonResponse({ error: "Provide release_mbid or url parameter." }, 400);
+  }
+
+  const upstream = await fetch(targetUrl, {
+    redirect: "follow",
+    headers: {
+      "User-Agent": "NeecapMusic/1.0 (https://neecap-music.neecy.workers.dev)",
+    },
+  });
+
+  if (!upstream.ok) {
+    return jsonResponse({ error: "Artwork not found upstream.", status: upstream.status }, 404);
+  }
+
+  const contentType = upstream.headers.get("Content-Type") || "image/jpeg";
+  return new Response(upstream.body, {
+    status: 200,
+    headers: {
+      "Content-Type": contentType,
+      "Cache-Control": "public, max-age=86400",
+      ...CORS_HEADERS,
+    },
+  });
+}
+
+async function handlePresets(request, url, env) {
+  const sql = getSql(env);
+
+  if (request.method === "GET") {
+    const rows = await runQuery(
+      sql,
+      `SELECT preset_name, schema_version, config, updated_at
+       FROM chart_presets
+       ORDER BY updated_at DESC`
+    );
+    return jsonResponse({ presets: rows });
+  }
+
+  if (request.method === "POST") {
+    const body = await request.json();
+    const presetName = String(body.preset_name || body.name || "").trim();
+    if (!presetName) {
+      return jsonResponse({ error: "preset_name is required" }, 400);
+    }
+    const config = body.config ?? body;
+    await runQuery(
+      sql,
+      `INSERT INTO chart_presets (preset_name, schema_version, config, updated_at)
+       VALUES ($1, 1, $2::jsonb, NOW())
+       ON CONFLICT (preset_name)
+       DO UPDATE SET config = EXCLUDED.config, updated_at = NOW()`,
+      [presetName, JSON.stringify(config)]
+    );
+    return jsonResponse({ status: "saved", preset_name: presetName });
+  }
+
+  if (request.method === "DELETE") {
+    const presetName = decodeURIComponent(url.pathname.replace("/api/presets/", "")).trim();
+    if (!presetName) {
+      return jsonResponse({ error: "preset_name is required" }, 400);
+    }
+    await runQuery(sql, `DELETE FROM chart_presets WHERE preset_name = $1`, [presetName]);
+    return jsonResponse({ status: "deleted", preset_name: presetName });
+  }
+
+  return jsonResponse({ error: "Method not allowed" }, 405);
+}
+
+async function handleWorkspaces(request, url, env) {
+  const sql = getSql(env);
+  const subPath = url.pathname.replace(/^\/api\/workspaces\/?/, "").trim();
+
+  if (request.method === "GET") {
+    if (subPath) {
+      const id = decodeURIComponent(subPath);
+      const rows = await runQuery(
+        sql,
+        `SELECT id, name, schema_version, config, created_at, updated_at
+         FROM workspaces
+         WHERE id = $1`,
+        [id]
+      );
+      if (!rows[0]) {
+        return jsonResponse({ error: "Workspace not found" }, 404);
+      }
+      return jsonResponse({ workspace: rows[0] });
+    }
+
+    const rows = await runQuery(
+      sql,
+      `SELECT id, name, schema_version, config, created_at, updated_at
+       FROM workspaces
+       ORDER BY updated_at DESC`
+    );
+    return jsonResponse({ workspaces: rows });
+  }
+
+  if (request.method === "POST") {
+    const body = await request.json();
+    const id = String(body.id || "default").trim();
+    const name = String(body.name || "Default Studio").trim();
+    const schemaVersion = Number(body.schema_version) || 1;
+    const config = body.config ?? {};
+
+    await runQuery(
+      sql,
+      `INSERT INTO workspaces (id, name, schema_version, config, created_at, updated_at)
+       VALUES ($1, $2, $3, $4::jsonb, NOW(), NOW())
+       ON CONFLICT (id)
+       DO UPDATE SET
+         name = EXCLUDED.name,
+         schema_version = EXCLUDED.schema_version,
+         config = EXCLUDED.config,
+         updated_at = NOW()`,
+      [id, name, schemaVersion, JSON.stringify(config)]
+    );
+
+    return jsonResponse({ status: "saved", id, name });
+  }
+
+  if (request.method === "DELETE") {
+    if (!subPath) {
+      return jsonResponse({ error: "Workspace id is required" }, 400);
+    }
+    const id = decodeURIComponent(subPath);
+    await runQuery(sql, `DELETE FROM workspaces WHERE id = $1`, [id]);
+    return jsonResponse({ status: "deleted", id });
+  }
+
+  return jsonResponse({ error: "Method not allowed" }, 405);
+}
+
+async function handleSyncLogs(env) {
+  const sql = getSql(env);
+  const rows = await runQuery(
+    sql,
+    `SELECT id, source, started_at, finished_at, fetched_count, inserted_count, updated_count, enriched_artists, enriched_releases, status, notes
+     FROM sync_logs
+     ORDER BY id DESC
+     LIMIT 30`
   );
+  return jsonResponse({ logs: rows });
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, _ctx) {
     if (request.method === "OPTIONS") {
       return new Response(null, { status: 204, headers: CORS_HEADERS });
     }
 
     const url = new URL(request.url);
-    const path = url.pathname;
-
-    if (!path.startsWith("/api/")) {
-      if (env.ASSETS) {
-        return env.ASSETS.fetch(request);
-      }
-      return new Response("Not Found", { status: 404 });
-    }
-
-    if (!env.DATABASE_URL) {
-      return safeError("Server database configuration is missing.", 500);
-    }
-
-    const sql = neon(env.DATABASE_URL);
+    const pathname = url.pathname;
 
     try {
-      if (path === "/api/health" && request.method === "GET") {
-        return await handleHealthAndOverview(sql);
+      if (pathname === "/api/health") {
+        return await handleHealth(env);
+      }
+      if (pathname === "/api/scrobbles") {
+        return await handleScrobbles(url, env);
+      }
+      if (pathname === "/api/dashboard") {
+        return await handleDashboard(url, env);
+      }
+      if (pathname === "/api/explorer") {
+        return await handleExplorer(url, env);
+      }
+      if (pathname === "/api/export") {
+        return await handleExport(url, env);
+      }
+      if (pathname === "/api/artwork") {
+        return await handleArtworkProxy(url);
+      }
+      if (pathname === "/api/presets" || pathname.startsWith("/api/presets/")) {
+        return await handlePresets(request, url, env);
+      }
+      if (pathname === "/api/workspaces" || pathname.startsWith("/api/workspaces/")) {
+        return await handleWorkspaces(request, url, env);
+      }
+      if (pathname === "/api/sync-logs") {
+        return await handleSyncLogs(env);
       }
 
-      if (path === "/api/dashboard" && request.method === "GET") {
-        return await handleDashboardSummary(sql, url);
+      if (pathname.startsWith("/api/")) {
+        return jsonResponse({ error: "Not found", path: pathname }, 404);
       }
 
-      if (path === "/api/scrobbles" && request.method === "GET") {
-        return await handleScrobblesQuery(sql, url);
+      if (env && env.ASSETS) {
+        return await env.ASSETS.fetch(request);
       }
 
-      if (path === "/api/artwork" && request.method === "GET") {
-        return await handleArtworkProxy(request, url);
-      }
-
-      if (path === "/api/export" && request.method === "GET") {
-        return await handleDataExport(sql, url);
-      }
-
-      if (path === "/api/presets") {
-        if (request.method === "GET") {
-          const presets = await sql`
-            SELECT preset_name, schema_version, config, updated_at
-            FROM chart_presets
-            ORDER BY updated_at DESC;
-          `;
-          return jsonResponse({ presets });
-        }
-
-        if (request.method === "POST") {
-          if (!isAuthorizedAdmin(request, env)) {
-            return safeError("Unauthorized admin credentials.", 401);
-          }
-          const body = await request.json();
-          const presetName = (body.preset_name || "").trim();
-          const config = body.config;
-          const schemaVersion = Number(body.schema_version) || 1;
-          if (!presetName || !config) {
-            return safeError("Preset name and config payload are required.", 400);
-          }
-
-          await sql`
-            INSERT INTO chart_presets (preset_name, schema_version, config, updated_at)
-            VALUES (${presetName}, ${schemaVersion}, ${JSON.stringify(config)}::jsonb, NOW())
-            ON CONFLICT (preset_name) DO UPDATE SET
-              schema_version = EXCLUDED.schema_version,
-              config = EXCLUDED.config,
-              updated_at = NOW();
-          `;
-          return jsonResponse({ status: "saved", preset_name: presetName });
-        }
-      }
-
-      if (path === "/api/workspaces") {
-        if (request.method === "GET") {
-          const workspaces = await sql`
-            SELECT id, name, schema_version, config, created_at, updated_at
-            FROM workspaces
-            ORDER BY updated_at DESC;
-          `;
-          return jsonResponse({ workspaces });
-        }
-
-        if (request.method === "POST") {
-          if (!isAuthorizedAdmin(request, env)) {
-            return safeError("Unauthorized admin credentials.", 401);
-          }
-          const body = await request.json();
-          const id = (body.id || `ws-${Date.now()}`).trim();
-          const name = (body.name || "Untitled Workspace").trim();
-          const schemaVersion = Number(body.schema_version) || 1;
-          const config = body.config;
-          if (!config) {
-            return safeError("Workspace config payload is required.", 400);
-          }
-
-          await sql`
-            INSERT INTO workspaces (id, name, schema_version, config, updated_at)
-            VALUES (${id}, ${name}, ${schemaVersion}, ${JSON.stringify(config)}::jsonb, NOW())
-            ON CONFLICT (id) DO UPDATE SET
-              name = EXCLUDED.name,
-              schema_version = EXCLUDED.schema_version,
-              config = EXCLUDED.config,
-              updated_at = NOW();
-          `;
-          return jsonResponse({ status: "saved", id, name });
-        }
-
-        if (request.method === "DELETE") {
-          if (!isAuthorizedAdmin(request, env)) {
-            return safeError("Unauthorized admin credentials.", 401);
-          }
-          const id = (url.searchParams.get("id") || "").trim();
-          if (!id) {
-            return safeError("Workspace id is required.", 400);
-          }
-          await sql`DELETE FROM workspaces WHERE id = ${id};`;
-          return jsonResponse({ status: "deleted", id });
-        }
-      }
-
-      return safeError("API endpoint not found.", 404);
+      return new Response("Neecap Music Worker is active, but ASSETS binding is not configured.", {
+        status: 200,
+        headers: { "Content-Type": "text/plain; charset=utf-8" },
+      });
     } catch (err) {
-      return safeError("Internal processing failure.", 500, err);
+      return jsonResponse(
+        {
+          error: err instanceof Error ? err.message : "Internal server error",
+          path: pathname,
+        },
+        500
+      );
     }
-  }
+  },
 };
