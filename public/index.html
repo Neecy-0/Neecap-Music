@@ -3,349 +3,130 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>NEECAP // MUSIC — Personal Listening Telemetry</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <title>Neecap-Music | Scrobble Analytics & Studio</title>
   <link rel="stylesheet" href="/styles.css" />
 </head>
 <body>
-  <div class="app-shell">
-    <!-- Top Swiss Masthead -->
-    <header class="masthead">
-      <div class="masthead-left">
-        <div class="brand-block">
-          <span class="brand-mark"></span>
-          <span class="brand-title">NEECAP <span class="brand-slash">//</span> MUSIC</span>
-        </div>
-        <div class="status-pill" id="healthStatus">
-          <span class="status-dot" id="healthDot"></span>
-          <span class="mono" id="healthText">CONNECTING TO WORKER...</span>
-        </div>
-      </div>
+  <header class="topbar">
+    <div class="brand">
+      <span class="dot"></span>
+      <h1>NEECAP-MUSIC</h1>
+      <span class="badge">PHASE 3 STUDIO</span>
+    </div>
+    <nav class="tabs" role="tablist">
+      <button class="tab-btn" data-tab="overview">01 OVERVIEW</button>
+      <button class="tab-btn" data-tab="explorer">02 EXPLORER</button>
+      <button class="tab-btn active" data-tab="studio">03 STUDIO</button>
+    </nav>
+    <div class="global-filters">
+      <label>
+        <span>From</span>
+        <input type="date" id="filter-start" />
+      </label>
+      <label>
+        <span>To</span>
+        <input type="date" id="filter-end" />
+      </label>
+      <button id="btn-sync" class="btn-outline">Sync Data</button>
+    </div>
+  </header>
 
-      <nav class="primary-nav" aria-label="Primary Views">
-        <button class="nav-tab is-active" data-view="dashboard" type="button">
-          <span class="nav-index mono">01</span>
-          <span>DASHBOARD</span>
-        </button>
-        <button class="nav-tab" data-view="explorer" type="button">
-          <span class="nav-index mono">02</span>
-          <span>DATA EXPLORER</span>
-        </button>
-        <button class="nav-tab" data-view="studio" type="button">
-          <span class="nav-index mono">03</span>
-          <span>STUDIO</span>
-          <span class="nav-tag mono">PHASE 3</span>
-        </button>
-      </nav>
-    </header>
-
-    <!-- Global Temporal Filter Bar -->
-    <section class="filter-bar" aria-label="Time Window Controls">
-      <div class="filter-group">
-        <span class="filter-label mono">WINDOW</span>
-        <div class="segmented-control" id="presetDaysGroup">
-          <button class="seg-btn is-active" data-days="all" type="button">ALL TIME</button>
-          <button class="seg-btn" data-days="30" type="button">30D</button>
-          <button class="seg-btn" data-days="14" type="button">14D</button>
-          <button class="seg-btn" data-days="7" type="button">7D</button>
-        </div>
-      </div>
-
-      <div class="filter-group date-inputs">
-        <label class="date-field">
-          <span class="mono">FROM</span>
-          <input type="date" id="dateFrom" />
-        </label>
-        <label class="date-field">
-          <span class="mono">TO</span>
-          <input type="date" id="dateTo" />
-        </label>
-        <button class="btn-ghost mono" id="applyDateBtn" type="button">APPLY</button>
-        <button class="btn-ghost mono" id="resetDateBtn" type="button">RESET</button>
-      </div>
-
-      <div class="filter-meta mono" id="activeRangeLabel">
-        RANGE: ALL RECORDED HISTORY (ASIA/MAKASSAR)
+  <main class="workspace">
+    <!-- TAB 01: OVERVIEW -->
+    <section id="tab-overview" class="tab-panel hidden">
+      <div class="kpi-grid" id="overview-kpis"></div>
+      <div class="card">
+        <h3>Top Artists Summary</h3>
+        <div id="overview-top-artists" class="list-grid"></div>
       </div>
     </section>
 
-    <!-- Error Banner -->
-    <div class="error-banner is-hidden" id="globalErrorBanner" role="alert">
-      <span class="mono">API ERROR</span>
-      <span id="globalErrorMessage"></span>
-      <button class="btn-ghost mono" id="retryLoadBtn" type="button">RETRY</button>
-    </div>
-
-    <!-- VIEW 01: DASHBOARD -->
-    <main class="view-container" id="view-dashboard">
-      <!-- 6-Cell KPI Ledger -->
-      <section class="kpi-grid" aria-label="Summary Metrics">
-        <article class="kpi-cell">
-          <div class="kpi-header">
-            <span class="kpi-label mono">01 / TOTAL SCROBBLES</span>
-          </div>
-          <div class="kpi-value mono is-accent" id="kpiTotalScrobbles">—</div>
-          <div class="kpi-sub mono" id="kpiDateSpan">LOADING RANGE...</div>
-        </article>
-
-        <article class="kpi-cell">
-          <div class="kpi-header">
-            <span class="kpi-label mono">02 / LISTENING VOLUME</span>
-          </div>
-          <div class="kpi-value mono" id="kpiTotalHours">—</div>
-          <div class="kpi-sub mono" id="kpiAvgDailyMins">—</div>
-        </article>
-
-        <article class="kpi-cell">
-          <div class="kpi-header">
-            <span class="kpi-label mono">03 / UNIQUE ARTISTS</span>
-          </div>
-          <div class="kpi-value mono" id="kpiUniqueArtists">—</div>
-          <div class="kpi-sub mono" id="kpiArtistConcentration">—</div>
-        </article>
-
-        <article class="kpi-cell">
-          <div class="kpi-header">
-            <span class="kpi-label mono">04 / UNIQUE TRACKS</span>
-          </div>
-          <div class="kpi-value mono" id="kpiUniqueTracks">—</div>
-          <div class="kpi-sub mono" id="kpiReplayRatio">—</div>
-        </article>
-
-        <article class="kpi-cell">
-          <div class="kpi-header">
-            <span class="kpi-label mono">05 / UNIQUE ALBUMS</span>
-          </div>
-          <div class="kpi-value mono" id="kpiUniqueAlbums">—</div>
-          <div class="kpi-sub mono">CATALOG RELEASES</div>
-        </article>
-
-        <article class="kpi-cell">
-          <div class="kpi-header">
-            <span class="kpi-label mono">06 / ACTIVE DAYS</span>
-          </div>
-          <div class="kpi-value mono" id="kpiActiveDays">—</div>
-          <div class="kpi-sub mono" id="kpiPlaysPerDay">—</div>
-        </article>
-      </section>
-
-      <!-- Temporal Velocity & Circadian Rhythm -->
-      <section class="panel-grid-asymmetric">
-        <article class="panel panel-wide">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">DAILY LISTENING VELOCITY</h2>
-              <p class="panel-subtitle">Chronological scrobble volume per calendar day (WITA)</p>
-            </div>
-            <div class="chart-readout mono" id="dailyChartReadout">
-              HOVER OR TAP CHART TO INSPECT DAY
-            </div>
-          </div>
-          <div class="chart-box" id="dailyChartContainer"></div>
-        </article>
-
-        <article class="panel panel-narrow">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">CIRCADIAN RHYTHM</h2>
-              <p class="panel-subtitle">24-hour listening distribution (00–23 WITA)</p>
-            </div>
-            <div class="chart-readout mono" id="hourlyPeakReadout">PEAK: —</div>
-          </div>
-          <div class="chart-box" id="hourlyChartContainer"></div>
-        </article>
-      </section>
-
-      <!-- Weekday Cadence & Genre Taxonomy -->
-      <section class="panel-grid-equal">
-        <article class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">WEEKDAY CADENCE</h2>
-              <p class="panel-subtitle">Play distribution across days of the week</p>
-            </div>
-            <span class="mono panel-badge">SUN — SAT</span>
-          </div>
-          <div class="bars-list" id="weekdayListContainer"></div>
-        </article>
-
-        <article class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">GENRE TAXONOMY</h2>
-              <p class="panel-subtitle">Primary MusicBrainz artist genre classification</p>
-            </div>
-            <span class="mono panel-badge">TOP 12</span>
-          </div>
-          <div class="bars-list" id="genreListContainer"></div>
-        </article>
-      </section>
-
-      <!-- Ranked Entities Ledger: Top Artists, Top Tracks, Top Albums -->
-      <section class="rankings-grid">
-        <!-- Top Artists -->
-        <article class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">TOP ARTISTS</h2>
-              <p class="panel-subtitle">Click an artist to inspect scrobbles</p>
-            </div>
-            <span class="mono panel-badge">TOP 25</span>
-          </div>
-          <div class="entity-list" id="topArtistsList"></div>
-        </article>
-
-        <!-- Top Tracks -->
-        <article class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">TOP TRACKS</h2>
-              <p class="panel-subtitle">Most replayed recordings in window</p>
-            </div>
-            <span class="mono panel-badge">TOP 25</span>
-          </div>
-          <div class="entity-list" id="topTracksList"></div>
-        </article>
-
-        <!-- Top Albums -->
-        <article class="panel">
-          <div class="panel-header">
-            <div>
-              <h2 class="panel-title">TOP ALBUMS</h2>
-              <p class="panel-subtitle">Ranked by total track scrobbles</p>
-            </div>
-            <button class="btn-toggle mono is-active" id="toggleUnspecifiedAlbums" type="button" title="Toggle Single / Unspecified entries">
-              HIDE SINGLES
-            </button>
-          </div>
-          <div class="entity-list" id="topAlbumsList"></div>
-        </article>
-      </section>
-    </main>
-
-    <!-- VIEW 02: DATA EXPLORER -->
-    <main class="view-container is-hidden" id="view-explorer">
-      <section class="panel explorer-panel">
-        <div class="explorer-toolbar">
-          <div class="search-box">
-            <span class="mono search-prefix">QUERY</span>
-            <input
-              type="search"
-              id="explorerSearchInput"
-              placeholder="Filter by artist, track title, or album..."
-              autocomplete="off"
-            />
-          </div>
-
-          <div class="active-filter-chip is-hidden" id="explorerArtistChip">
-            <span class="mono">ARTIST:</span>
-            <strong id="explorerArtistChipValue"></strong>
-            <button type="button" id="clearArtistChipBtn" aria-label="Clear artist filter">&times;</button>
-          </div>
-
-          <div class="explorer-controls">
-            <label class="select-field">
-              <span class="mono">SORT</span>
-              <select id="explorerSortBy">
-                <option value="listened_at">Played Time</option>
-                <option value="artist_name">Artist</option>
-                <option value="track_name">Track</option>
-                <option value="album_name">Album</option>
-                <option value="duration_ms">Duration</option>
-              </select>
-            </label>
-
-            <button class="btn-ghost mono" id="explorerSortDirBtn" type="button" data-dir="desc">
-              DESC &darr;
-            </button>
-
-            <label class="select-field">
-              <span class="mono">ROWS</span>
-              <select id="explorerPageSize">
-                <option value="25">25</option>
-                <option value="50" selected>50</option>
-                <option value="100">100</option>
-                <option value="250">250</option>
-              </select>
-            </label>
-
-            <div class="export-group">
-              <button class="btn-accent mono" id="exportCsvBtn" type="button">EXPORT CSV</button>
-              <button class="btn-ghost mono" id="exportJsonBtn" type="button">JSON</button>
-            </div>
-          </div>
+    <!-- TAB 02: EXPLORER -->
+    <section id="tab-explorer" class="tab-panel hidden">
+      <div class="card">
+        <div class="toolbar">
+          <input type="text" id="explorer-search" placeholder="Filter artist, track, or album..." />
+          <span id="explorer-count" class="muted">0 scrobbles</span>
         </div>
-
-        <div class="table-wrapper">
-          <table class="data-table">
+        <div class="table-wrap">
+          <table>
             <thead>
               <tr>
-                <th class="mono col-num">#</th>
-                <th class="mono sortable" data-sort="listened_at">TIMESTAMP (WITA)</th>
-                <th class="mono sortable" data-sort="artist_name">ARTIST</th>
-                <th class="mono sortable" data-sort="track_name">TRACK</th>
-                <th class="mono sortable" data-sort="album_name">ALBUM</th>
-                <th class="mono">GENRE</th>
-                <th class="mono col-num">YEAR</th>
-                <th class="mono col-num sortable" data-sort="duration_ms">LENGTH</th>
+                <th>Time (WITA)</th>
+                <th>Artist</th>
+                <th>Track</th>
+                <th>Album</th>
               </tr>
             </thead>
-            <tbody id="explorerTableBody">
-              <tr>
-                <td colspan="8" class="table-empty mono">LOADING SCROBBLE LEDGER...</td>
-              </tr>
-            </tbody>
+            <tbody id="explorer-tbody"></tbody>
           </table>
         </div>
+      </div>
+    </section>
 
-        <div class="pagination-bar">
-          <div class="mono pagination-info" id="explorerPaginationInfo">
-            PAGE 01 OF 01 &middot; 0 RECORDS
+    <!-- TAB 03: STUDIO -->
+    <section id="tab-studio" class="tab-panel active">
+      <div class="studio-layout">
+        <!-- Left Inspector -->
+        <aside class="inspector">
+          <div class="inspector-section">
+            <label class="section-label" for="model-select">Visualization Model</label>
+            <select id="model-select">
+              <option value="01">01 S-Shaped Sankey</option>
+              <option value="02">02 Inverted-S Sankey</option>
+              <option value="03">03 Alluvial Stream</option>
+              <option value="04">04 Streamgraph</option>
+              <option value="05">05 Radial 24-H Clock</option>
+              <option value="06">06 Calendar Heatmap</option>
+              <option value="07">07 Artist Treemap</option>
+              <option value="08">08 Chord Matrix</option>
+              <option value="09">09 Bump Trajectory</option>
+              <option value="10">10 9:16 Poster</option>
+            </select>
           </div>
-          <div class="pagination-actions">
-            <button class="btn-ghost mono" id="explorerFirstBtn" type="button">&laquo; FIRST</button>
-            <button class="btn-ghost mono" id="explorerPrevBtn" type="button">&lsaquo; PREV</button>
-            <button class="btn-ghost mono" id="explorerNextBtn" type="button">NEXT &rsaquo;</button>
-            <button class="btn-ghost mono" id="explorerLastBtn" type="button">LAST &raquo;</button>
+
+          <div class="inspector-section">
+            <label class="section-label" for="ratio-select">Canvas Aspect Ratio</label>
+            <select id="ratio-select">
+              <option value="9:16">9:16 Portrait (1080 × 1920)</option>
+              <option value="4:5">4:5 Social (1080 × 1350)</option>
+              <option value="1:1">1:1 Square (1080 × 1080)</option>
+              <option value="16:9">16:9 Widescreen (1920 × 1080)</option>
+            </select>
+          </div>
+
+          <div class="inspector-section">
+            <div class="section-header">
+              <label class="section-label">Active Variable Colors</label>
+              <button id="btn-reset-colors" class="btn-text">Reset</button>
+            </div>
+            <div id="color-controls" class="color-list"></div>
+          </div>
+
+          <div class="inspector-section export-group">
+            <label class="section-label">Export Artwork</label>
+            <div class="btn-row">
+              <button id="btn-export-png2" class="btn-primary">PNG 2X</button>
+              <button id="btn-export-png3" class="btn-primary">PNG 3X</button>
+              <button id="btn-export-svg" class="btn-outline">SVG</button>
+            </div>
+          </div>
+        </aside>
+
+        <!-- Right Vector Stage -->
+        <div class="stage-container">
+          <div class="stage-meta">
+            <span id="stage-title">01 S-Shaped Sankey</span>
+            <span id="stage-status" class="muted">Ready</span>
+          </div>
+          <div class="canvas-wrapper" id="canvas-wrapper">
+            <svg id="studio-svg" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1080 1920"></svg>
           </div>
         </div>
-      </section>
-    </main>
+      </div>
+    </section>
+  </main>
 
-    <!-- VIEW 03: VISUALIZATION STUDIO (PHASE 3 STAGING) -->
-    <main class="view-container is-hidden" id="view-studio">
-      <section class="panel studio-staging">
-        <div class="panel-header">
-          <div>
-            <h2 class="panel-title">VISUALIZATION STUDIO &mdash; PHASE 3 ARCHITECTURE</h2>
-            <p class="panel-subtitle">Modular block composer with free width controls, live palette customization, and high-DPI PNG export</p>
-          </div>
-          <span class="mono panel-badge is-cyan">READY FOR PHASE 3</span>
-        </div>
-
-        <div class="studio-specs-grid">
-          <div class="spec-card">
-            <div class="mono spec-num">01 — 03</div>
-            <h3>FLOW &amp; CONTINUITY MODELS</h3>
-            <p>S-Shaped Artist Continuity Sankey, Inverted S-Curve Flow, and Alluvial Genre-to-Artist Streams.</p>
-          </div>
-          <div class="spec-card">
-            <div class="mono spec-num">04 — 07</div>
-            <h3>TEMPORAL &amp; HIERARCHICAL MODELS</h3>
-            <p>Radial 24-Hour Clock Histogram, Calendar Activity Heatmap, Artist-Album Treemap, and Chord Co-Occurrence Matrix.</p>
-          </div>
-          <div class="spec-card">
-            <div class="mono spec-num">08 — 10</div>
-            <h3>EDITORIAL &amp; RANKING CARDS</h3>
-            <p>Bump Rank Trajectory Chart, 9:16 Portrait Summary Poster with Artwork Proxy, and Decade Release Distribution.</p>
-          </div>
-        </div>
-      </section>
-    </main>
-  </div>
-
-  <script src="/js/app.js"></script>
+  <script type="module" src="/js/app.js"></script>
 </body>
 </html>
