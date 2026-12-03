@@ -1,6 +1,6 @@
 import {
   DIMENSION_RULES,
-  formatEntityLabel,
+  formatEntityDisplay,
   formatMetricValue
 } from "./aggregator.js";
 import { generateDistinctColor } from "./palette.js";
@@ -22,13 +22,38 @@ function getColorForEntity(entity, state, fallbackIdx = 0, localUsed = new Set()
   return color;
 }
 
+function getFonts(state) {
+  return {
+    header: state.fontHeader || state.fontFamily || "Space Grotesk",
+    subheader: state.fontSubheader || state.fontFamily || "JetBrains Mono",
+    body: state.fontBody || state.fontFamily || "Inter"
+  };
+}
+
+function computeBalancedRowCounts(totalPeriods, maxCols = 4) {
+  if (totalPeriods <= 0) return [];
+  const numRows = Math.ceil(totalPeriods / maxCols);
+  const base = Math.floor(totalPeriods / numRows);
+  const rem = totalPeriods % numRows;
+  const counts = [];
+  for (let r = 0; r < numRows; r++) {
+    counts.push(base + (r < rem ? 1 : 0));
+  }
+  return counts;
+}
+
 function renderKpiBlock(dataset, state, box) {
   const k = dataset.kpi;
   if (!k) return { height: 120, svg: "" };
 
+  const fonts = getFonts(state);
   const cols = box.width > 650 ? 4 : 2;
   const cardW = (box.width - 24 - (cols - 1) * 12) / cols;
   const cardH = 84;
+
+  const topArtistDisp = formatEntityDisplay(k.topArtist.name, null, state.abbreviate, state.abbrThreshold, false).primary;
+  const topGenreDisp = formatEntityDisplay(k.topGenre.name, null, state.abbreviate, state.abbrThreshold, false).primary;
+
   const cards = [
     {
       label: "CALENDAR AVG / DAY",
@@ -54,12 +79,12 @@ function renderKpiBlock(dataset, state, box) {
     },
     {
       label: "DOMINANT ARTIST",
-      val: formatEntityLabel(k.topArtist.name, state.abbreviate, state.abbrThreshold),
+      val: topArtistDisp,
       sub: `${k.topArtist.count}${state.suffix} plays`
     },
     {
       label: "DOMINANT GENRE",
-      val: formatEntityLabel(k.topGenre.name, state.abbreviate, state.abbrThreshold),
+      val: topGenreDisp,
       sub: `${k.topGenre.count}${state.suffix} gravitational pull`
     },
     {
@@ -82,9 +107,9 @@ function renderKpiBlock(dataset, state, box) {
     const y = box.y + row * (cardH + 12);
     svg += `
       <rect x="${x}" y="${y}" width="${cardW}" height="${cardH}" rx="10" fill="${state.bgColor}" stroke="${state.borderColor}" stroke-width="1" />
-      <text x="${x + 14}" y="${y + 24}" font-size="9.5" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(c.label)}</text>
-      <text x="${x + 14}" y="${y + 50}" font-size="18" font-weight="800" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(c.val)}</text>
-      <text x="${x + 14}" y="${y + 69}" font-size="10" fill="${state.textCount}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(c.sub)}</text>
+      <text x="${x + 14}" y="${y + 24}" font-size="9.5" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${escapeXml(c.label)}</text>
+      <text x="${x + 14}" y="${y + 50}" font-size="18" font-weight="800" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(c.val)}</text>
+      <text x="${x + 14}" y="${y + 69}" font-size="10" fill="${state.textCount}" font-family="'${fonts.body}', sans-serif">${escapeXml(c.sub)}</text>
     `;
   });
 
@@ -92,37 +117,82 @@ function renderKpiBlock(dataset, state, box) {
   return { height: rows * (cardH + 12) + 8, svg };
 }
 
-function renderInvertedSankeyBlock(dataset, state, box) {
+function renderInvertedSankeyBlock(dataset, state, box, block) {
   const periods = dataset.periods;
   if (!periods.length) return { height: 140, svg: "" };
 
-  const colsPerTier = box.width > 720 ? 4 : 3;
-  const layout = [];
-  let idx = 0;
-  let tier = 1;
+  const fonts = getFonts(state);
+  const maxCols = box.width > 720 ? 4 : 3;
+  const rowCounts = computeBalancedRowCounts(periods.length, maxCols);
+  const sizeMode = block?.sizeMode || "proportional_period";
+  const isTwoLine = dataset.dimension === "track" || dataset.dimension === "album";
 
-  while (idx < periods.length) {
-    const count = Math.min(colsPerTier, periods.length - idx);
+  const layout = [];
+  let pIdx = 0;
+  rowCounts.forEach((count, rIdx) => {
+    const tier = rIdx + 1;
     const dir = tier % 2 === 1 ? 1 : -1;
-    const margin = 95;
-    const usableW = box.width - margin * 2;
+    const margin = Math.max(105, Math.min(150, box.width * 0.14));
+    const usableW = Math.max(120, box.width - margin * 2);
+
     const xs = [];
     for (let c = 0; c < count; c++) {
-      xs.push(count === 1 ? box.x + box.width / 2 : box.x + margin + (c * usableW) / (count - 1));
+      if (count === 1) {
+        xs.push(box.x + box.width / 2);
+      } else {
+        xs.push(box.x + margin + (c * usableW) / (count - 1));
+      }
     }
     const orderedXs = dir === 1 ? xs : [...xs].reverse();
     for (let c = 0; c < count; c++) {
-      layout.push({ period: periods[idx], tier, dir, x: orderedXs[c] });
-      idx++;
+      layout.push({
+        period: periods[pIdx],
+        tier,
+        dir,
+        x: orderedXs[c],
+        colIndexInRow: c,
+        rowCount: count
+      });
+      pIdx++;
     }
-    tier++;
+  });
+
+  const NODE_W = 18;
+  const NODE_GAP = isTwoLine ? 14 : 11;
+  const minNodeH = isTwoLine ? 28 : 16;
+  const maxNodeH = isTwoLine ? 56 : 48;
+  const globalMaxVal = Math.max(1, dataset.globalMaxItemValue || 1);
+
+  const tierMaxHeights = new Map();
+  for (const slot of layout) {
+    const p = slot.period;
+    const periodMaxVal = Math.max(1, ...p.items.map((it) => it.value));
+    let stackH = 0;
+    p.items.forEach((item, idx) => {
+      let h = minNodeH;
+      if (sizeMode === "uniform") {
+        h = isTwoLine ? 32 : 24;
+      } else if (sizeMode === "global_volume") {
+        const ratio = item.value / globalMaxVal;
+        h = Math.max(12, minNodeH * 0.55 + ratio * (maxNodeH - minNodeH * 0.55));
+      } else {
+        const ratio = item.value / periodMaxVal;
+        h = minNodeH + ratio * (maxNodeH - minNodeH);
+      }
+      stackH += h + (idx < p.items.length - 1 ? NODE_GAP : 0);
+    });
+    const prevMax = tierMaxHeights.get(slot.tier) || 0;
+    if (stackH > prevMax) tierMaxHeights.set(slot.tier, stackH);
   }
 
-  const totalTiers = tier - 1;
-  const topN = Math.max(3, ...periods.map((p) => p.items.length));
-  const tierSpacing = Math.max(250, topN * 42 + 85);
-  const NODE_W = 18;
-  const NODE_GAP = 11;
+  const tierTopY = new Map();
+  let runningY = box.y + 42;
+  const totalTiers = rowCounts.length;
+  for (let t = 1; t <= totalTiers; t++) {
+    tierTopY.set(t, runningY);
+    runningY += (tierMaxHeights.get(t) || 160) + 74;
+  }
+
   const recurringSet = new Set(dataset.recurringEntities.map((r) => r.entity));
   const localUsed = new Set(Object.values(state.entityColors));
 
@@ -130,21 +200,33 @@ function renderInvertedSankeyBlock(dataset, state, box) {
   let svgHeaders = "";
   let svgRibbons = "";
   let svgNodes = "";
+  let clipDefs = "";
+  let clipSeq = 0;
 
   for (const slot of layout) {
-    const yBase = box.y + 38 + (slot.tier - 1) * tierSpacing;
+    const yBase = tierTopY.get(slot.tier);
     const p = slot.period;
     const totStr = formatMetricValue(p.totalValue, state.metricUnit, state.suffix);
 
     svgHeaders += `
-      <text x="${slot.x}" y="${yBase - 20}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${p.code} · ${p.shortDate}</text>
-      <text x="${slot.x}" y="${yBase - 7}" text-anchor="middle" font-size="9" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${totStr}</text>
+      <text x="${slot.x}" y="${yBase - 22}" text-anchor="middle" font-size="10.5" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.subheader}', sans-serif">${p.code} · ${p.shortDate}</text>
+      <text x="${slot.x}" y="${yBase - 8}" text-anchor="middle" font-size="9" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${totStr}</text>
     `;
 
-    const maxItemVal = Math.max(1, ...p.items.map((it) => it.value));
+    const periodMaxVal = Math.max(1, ...p.items.map((it) => it.value));
     let currY = yBase;
     for (const item of p.items) {
-      const h = Math.max(20, (item.value / maxItemVal) * 38);
+      let h = minNodeH;
+      if (sizeMode === "uniform") {
+        h = isTwoLine ? 32 : 24;
+      } else if (sizeMode === "global_volume") {
+        const ratio = item.value / globalMaxVal;
+        h = Math.max(12, minNodeH * 0.55 + ratio * (maxNodeH - minNodeH * 0.55));
+      } else {
+        const ratio = item.value / periodMaxVal;
+        h = minNodeH + ratio * (maxNodeH - minNodeH);
+      }
+
       nodeMap.set(`${p.code}::${item.entity}`, {
         ...item,
         tier: slot.tier,
@@ -169,7 +251,7 @@ function renderInvertedSankeyBlock(dataset, state, box) {
     const col = getColorForEntity(tr.entity, state, 0, localUsed);
     const activeOpacity = state.soloEntity
       ? state.soloEntity === tr.entity
-        ? 0.82
+        ? 0.84
         : 0.05
       : 0.36;
 
@@ -179,43 +261,73 @@ function renderInvertedSankeyBlock(dataset, state, box) {
       const x1 = n0.dir === 1 ? n1.xLeft : n1.xRight;
       const xm = (x0 + x1) / 2;
       dPath = `M ${x0} ${n0.yTop} C ${xm} ${n0.yTop}, ${xm} ${n1.yTop}, ${x1} ${n1.yTop} L ${x1} ${n1.yBot} C ${xm} ${n1.yBot}, ${xm} ${n0.yBot}, ${x0} ${n0.yBot} Z`;
+    } else if (n0.dir === 1) {
+      const x0 = n0.xRight;
+      const x1 = n1.xRight;
+      const xEdgeMax = Math.max(x0, x1);
+      const xo = xEdgeMax + 58;
+      const xi = xEdgeMax + 22;
+      dPath = `M ${x0} ${n0.yTop} C ${xo} ${n0.yTop}, ${xo} ${n1.yTop}, ${x1} ${n1.yTop} L ${x1} ${n1.yBot} C ${xi} ${n1.yBot}, ${xi} ${n0.yBot}, ${x0} ${n0.yBot} Z`;
     } else {
-      const side = n0.dir === 1 ? 1 : -1;
-      const xEdge = side === 1 ? n0.xRight : n0.xLeft;
-      const offset = 52;
-      const xo = xEdge + side * offset;
-      const xi = xEdge + side * 18;
-      dPath = `M ${xEdge} ${n0.yTop} C ${xo} ${n0.yTop}, ${xo} ${n1.yTop}, ${xEdge} ${n1.yTop} L ${xEdge} ${n1.yBot} C ${xi} ${n1.yBot}, ${xi} ${n0.yBot}, ${xEdge} ${n0.yBot} Z`;
+      const x0 = n0.xLeft;
+      const x1 = n1.xLeft;
+      const xEdgeMin = Math.min(x0, x1);
+      const xo = xEdgeMin - 58;
+      const xi = xEdgeMin - 22;
+      dPath = `M ${x0} ${n0.yTop} C ${xo} ${n0.yTop}, ${xo} ${n1.yTop}, ${x1} ${n1.yTop} L ${x1} ${n1.yBot} C ${xi} ${n1.yBot}, ${xi} ${n0.yBot}, ${x0} ${n0.yBot} Z`;
     }
 
+    const dispInfo = formatEntityDisplay(tr.entity, dataset.entityDetails, false, 99, isTwoLine).fullLabel;
     const v0 = formatMetricValue(tr.from.value, state.metricUnit, state.suffix);
     const v1 = formatMetricValue(tr.to.value, state.metricUnit, state.suffix);
-    svgRibbons += `<path class="interactive-el" data-entity="${escapeXml(tr.entity)}" data-info="${escapeXml(tr.entity)}: ${tr.from.periode} (#${tr.from.rank}, ${v0}) → ${tr.to.periode} (#${tr.to.rank}, ${v1})" d="${dPath}" fill="${col}" opacity="${activeOpacity}" />`;
+    svgRibbons += `<path class="interactive-el" data-entity="${escapeXml(tr.entity)}" data-info="${escapeXml(dispInfo)}: ${tr.from.periode} (#${tr.from.rank}, ${v0}) → ${tr.to.periode} (#${tr.to.rank}, ${v1})" d="${dPath}" fill="${col}" opacity="${activeOpacity}" />`;
   }
+
+  const labelMaxW = Math.max(76, box.width / (maxCols + 0.6));
 
   for (const nd of nodeMap.values()) {
     const isRec = recurringSet.has(nd.entity);
     const col = isRec ? getColorForEntity(nd.entity, state, 0, localUsed) : state.singleColor;
     const opacity = state.soloEntity ? (state.soloEntity === nd.entity ? 1 : 0.15) : 0.96;
     const alignRight = nd.x > box.x + box.width * 0.72;
-    const tx = alignRight ? nd.xLeft - 6 : nd.xRight + 6;
+    const tx = alignRight ? nd.xLeft - 7 : nd.xRight + 7;
     const anchor = alignRight ? "end" : "start";
-    const disp = formatEntityLabel(nd.entity, state.abbreviate, state.abbrThreshold);
+    const disp = formatEntityDisplay(nd.entity, dataset.entityDetails, state.abbreviate, state.abbrThreshold, isTwoLine);
     const valText = formatMetricValue(nd.value, state.metricUnit, state.suffix);
+    const bodySz = Number(state.nodeSize);
+    const subSz = Math.max(7.2, bodySz - 1.4);
+
+    clipSeq++;
+    const clipId = `snk-clip-${clipSeq}`;
+    const clipX = alignRight ? tx - labelMaxW : tx;
+    clipDefs += `<clipPath id="${clipId}"><rect x="${clipX}" y="${nd.yMid - 22}" width="${labelMaxW}" height="46" /></clipPath>`;
+
+    let textLinesSvg = "";
+    if (disp.secondary) {
+      textLinesSvg = `
+        <text x="${tx}" y="${nd.yMid - 4}" text-anchor="${anchor}" font-size="${bodySz}" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>
+        <text x="${tx}" y="${nd.yMid + subSz - 2}" text-anchor="${anchor}" font-size="${subSz}" font-weight="500" fill="${state.textSecondary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.secondary)}</text>
+        <text x="${tx}" y="${nd.yMid + subSz * 2}" text-anchor="${anchor}" font-size="${Math.max(7, subSz - 0.5)}" fill="${state.textCount}" font-family="'${fonts.subheader}', sans-serif">${escapeXml(valText)}</text>
+      `;
+    } else {
+      textLinesSvg = `
+        <text x="${tx}" y="${nd.yMid - 1.5}" text-anchor="${anchor}" font-size="${bodySz}" font-weight="${isRec ? "700" : "500"}" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>
+        <text x="${tx}" y="${nd.yMid + bodySz - 0.5}" text-anchor="${anchor}" font-size="${subSz}" fill="${state.textCount}" font-family="'${fonts.subheader}', sans-serif">${escapeXml(valText)}</text>
+      `;
+    }
 
     svgNodes += `
-      <g class="interactive-el" opacity="${opacity}" data-entity="${escapeXml(nd.entity)}" data-info="${escapeXml(nd.entity)} · ${nd.periode} #${nd.rank} (${valText})">
+      <g class="interactive-el" opacity="${opacity}" data-entity="${escapeXml(nd.entity)}" data-info="${escapeXml(disp.fullLabel)} · ${nd.periode} #${nd.rank} (${valText})">
         <rect x="${nd.xLeft}" y="${nd.yTop}" width="${NODE_W}" height="${nd.h}" rx="3" fill="${col}" />
-        <text x="${nd.x}" y="${nd.yMid + 3}" text-anchor="middle" font-size="8.5" font-weight="800" fill="${isRec ? "#0B0F19" : "#F8FAFC"}" font-family="'${state.fontFamily}', sans-serif">${nd.rank}</text>
-        <text x="${tx}" y="${nd.yMid - 1.5}" text-anchor="${anchor}" font-size="${state.nodeSize}" font-weight="${isRec ? "700" : "500"}" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(disp)}</text>
-        <text x="${tx}" y="${nd.yMid + Number(state.nodeSize) - 0.5}" text-anchor="${anchor}" font-size="${Math.max(7, Number(state.nodeSize) - 1.3)}" fill="${state.textCount}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(valText)}</text>
+        <text x="${nd.x}" y="${nd.yMid + 3}" text-anchor="middle" font-size="8.5" font-weight="800" fill="${isRec ? "#0B0F19" : "#F8FAFC"}" font-family="'${fonts.subheader}', sans-serif">${nd.rank}</text>
+        <g clip-path="url(#${clipId})">${textLinesSvg}</g>
       </g>
     `;
   }
 
   return {
-    height: totalTiers * tierSpacing + 30,
-    svg: `${svgHeaders}${svgRibbons}${svgNodes}`
+    height: Math.max(180, runningY - box.y - 24),
+    svg: `<defs>${clipDefs}</defs>${svgHeaders}${svgRibbons}${svgNodes}`
   };
 }
 
@@ -223,11 +335,14 @@ function renderBumpBlock(dataset, state, box) {
   const periods = dataset.periods;
   if (!periods.length) return { height: 140, svg: "" };
 
+  const fonts = getFonts(state);
+  const isTwoLine = dataset.dimension === "track" || dataset.dimension === "album";
   const topN = Math.max(3, ...periods.map((p) => p.items.length));
-  const left = box.x + 54;
-  const right = box.x + box.width - 42;
-  const top = box.y + 34;
-  const plotH = Math.max(220, topN * 48);
+  const left = box.x + 56;
+  const right = box.x + box.width - 56;
+  const top = box.y + 42;
+  const rowStep = isTwoLine ? 58 : 48;
+  const plotH = Math.max(230, topN * rowStep);
   const stepX = periods.length > 1 ? (right - left) / (periods.length - 1) : 0;
   const stepY = topN > 1 ? plotH / (topN - 1) : 0;
   const localUsed = new Set(Object.values(state.entityColors));
@@ -237,26 +352,31 @@ function renderBumpBlock(dataset, state, box) {
     const y = top + (r - 1) * stepY;
     grid += `
       <line x1="${left}" y1="${y}" x2="${right}" y2="${y}" stroke="${state.borderColor}" stroke-dasharray="3 3" />
-      <text x="${left - 12}" y="${y + 4}" text-anchor="end" font-size="10" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">#${r}</text>
+      <text x="${left - 14}" y="${y + 4}" text-anchor="end" font-size="10" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">#${r}</text>
     `;
   }
 
   const series = new Map();
   periods.forEach((p, idx) => {
     const x = periods.length === 1 ? (left + right) / 2 : left + idx * stepX;
-    grid += `<text x="${x}" y="${top - 14}" text-anchor="middle" font-size="9.5" font-weight="700" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${p.code}</text>`;
+    grid += `<text x="${x}" y="${top - 18}" text-anchor="middle" font-size="9.5" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.subheader}', sans-serif">${p.code}</text>`;
     for (const item of p.items) {
       if (!series.has(item.entity)) series.set(item.entity, []);
       series.get(item.entity).push({ x, y: top + (item.rank - 1) * stepY, ...item });
     }
   });
 
+  const colMaxW = periods.length > 1 ? Math.max(54, stepX - 10) : 140;
+  let clipDefs = "";
+  let clipSeq = 0;
   let lines = "";
   let ptsSvg = "";
+
   for (const [entity, pts] of series.entries()) {
     const isRec = pts.length >= 2;
     const col = isRec ? getColorForEntity(entity, state, 0, localUsed) : state.singleColor;
     const op = state.soloEntity ? (state.soloEntity === entity ? 1 : 0.1) : isRec ? 0.92 : 0.45;
+    const disp = formatEntityDisplay(entity, dataset.entityDetails, state.abbreviate, state.abbrThreshold, isTwoLine);
 
     if (pts.length > 1) {
       let d = `M ${pts[0].x} ${pts[0].y}`;
@@ -268,19 +388,27 @@ function renderBumpBlock(dataset, state, box) {
     }
 
     for (const pt of pts) {
-      const disp = formatEntityLabel(entity, state.abbreviate, state.abbrThreshold);
       const valStr = formatMetricValue(pt.value, state.metricUnit, state.suffix);
+      clipSeq++;
+      const clipId = `bmp-clip-${clipSeq}`;
+      clipDefs += `<clipPath id="${clipId}"><rect x="${pt.x - colMaxW / 2}" y="${pt.y - 34}" width="${colMaxW}" height="24" /></clipPath>`;
+
+      const labelSvg = disp.secondary
+        ? `<text x="${pt.x}" y="${pt.y - 21}" text-anchor="middle" font-size="8.2" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>
+           <text x="${pt.x}" y="${pt.y - 12}" text-anchor="middle" font-size="7.2" font-weight="500" fill="${state.textSecondary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.secondary)}</text>`
+        : `<text x="${pt.x}" y="${pt.y - 13}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>`;
+
       ptsSvg += `
-        <g class="interactive-el" opacity="${op}" data-entity="${escapeXml(entity)}" data-info="${escapeXml(entity)} · ${pt.periode} #${pt.rank} (${valStr})">
-          <circle cx="${pt.x}" cy="${pt.y}" r="9" fill="${col}" stroke="${state.cardColor}" stroke-width="1.5" />
-          <text x="${pt.x}" y="${pt.y + 3}" text-anchor="middle" font-size="8" font-weight="800" fill="#0B0F19" font-family="'${state.fontFamily}', sans-serif">${pt.rank}</text>
-          <text x="${pt.x}" y="${pt.y - 13}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(disp)}</text>
+        <g class="interactive-el" opacity="${op}" data-entity="${escapeXml(entity)}" data-info="${escapeXml(disp.fullLabel)} · ${pt.periode} #${pt.rank} (${valStr})">
+          <circle cx="${pt.x}" cy="${pt.y}" r="8.5" fill="${col}" stroke="${state.cardColor}" stroke-width="1.5" />
+          <text x="${pt.x}" y="${pt.y + 3}" text-anchor="middle" font-size="7.8" font-weight="800" fill="#0B0F19" font-family="'${fonts.subheader}', sans-serif">${pt.rank}</text>
+          <g clip-path="url(#${clipId})">${labelSvg}</g>
         </g>
       `;
     }
   }
 
-  return { height: plotH + 62, svg: `${grid}${lines}${ptsSvg}` };
+  return { height: plotH + 74, svg: `<defs>${clipDefs}</defs>${grid}${lines}${ptsSvg}` };
 }
 
 function renderStreamgraphBlock(dataset, state, box) {
@@ -288,6 +416,7 @@ function renderStreamgraphBlock(dataset, state, box) {
   const entities = dataset.rankedTotals.slice(0, 8).map((r) => r.entity);
   if (!periods.length || !entities.length) return { height: 140, svg: "" };
 
+  const fonts = getFonts(state);
   const left = box.x + 36;
   const right = box.x + box.width - 36;
   const plotH = 240;
@@ -321,6 +450,7 @@ function renderStreamgraphBlock(dataset, state, box) {
   layers.forEach((layer, idx) => {
     const col = getColorForEntity(layer.entity, state, idx, localUsed);
     const op = state.soloEntity ? (state.soloEntity === layer.entity ? 0.92 : 0.12) : 0.72;
+    const disp = formatEntityDisplay(layer.entity, dataset.entityDetails, false, 99, false).fullLabel;
     const u = layer.upper;
     const l = [...layer.lower].reverse();
 
@@ -335,7 +465,7 @@ function renderStreamgraphBlock(dataset, state, box) {
       d += ` C ${xm} ${l[i].y}, ${xm} ${l[i + 1].y}, ${l[i + 1].x} ${l[i + 1].y}`;
     }
     d += " Z";
-    streams += `<path class="interactive-el" data-entity="${escapeXml(layer.entity)}" data-info="${escapeXml(layer.entity)} Volume Stream" d="${d}" fill="${col}" opacity="${op}" />`;
+    streams += `<path class="interactive-el" data-entity="${escapeXml(layer.entity)}" data-info="${escapeXml(disp)} Volume Stream" d="${d}" fill="${col}" opacity="${op}" />`;
   });
 
   let axes = "";
@@ -343,7 +473,7 @@ function renderStreamgraphBlock(dataset, state, box) {
     const x = periods.length === 1 ? (left + right) / 2 : left + idx * stepX;
     axes += `
       <line x1="${x}" y1="${box.y + 24}" x2="${x}" y2="${box.y + 38 + plotH}" stroke="${state.borderColor}" stroke-width="1" />
-      <text x="${x}" y="${box.y + 16}" text-anchor="middle" font-size="9" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${p.code}</text>
+      <text x="${x}" y="${box.y + 16}" text-anchor="middle" font-size="9" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${p.code}</text>
     `;
   });
 
@@ -354,35 +484,59 @@ function renderHorizontalLollipopBlock(dataset, state, box, topN = 10) {
   const list = dataset.rankedTotals.slice(0, topN);
   if (!list.length) return { height: 120, svg: "" };
 
+  const fonts = getFonts(state);
+  const isTwoLine = dataset.dimension === "track" || dataset.dimension === "album";
   const maxVal = Math.max(1, ...list.map((x) => x.value));
-  const labelW = Math.min(230, box.width * 0.42);
-  const trackStart = box.x + labelW + 24;
-  const trackMaxW = box.width - labelW - 102;
-  const rowH = 32;
+
+  const col1Start = box.x + 12;
+  const col1Width = Math.min(265, Math.max(165, box.width * 0.34));
+  const col3Width = 96;
+  const col2Start = col1Start + col1Width + 14;
+  const col2End = box.x + box.width - col3Width - 14;
+  const col2Width = Math.max(80, col2End - col2Start);
+  const col3Right = box.x + box.width - 14;
+
+  const rowH = isTwoLine ? 42 : 32;
   const localUsed = new Set(Object.values(state.entityColors));
 
+  let clipDefs = "";
   let svg = "";
+
   list.forEach((item, idx) => {
     const y = box.y + 12 + idx * rowH;
-    const w = Math.max(6, (item.value / maxVal) * trackMaxW);
+    const midY = y + rowH / 2 - 2;
+    const w = Math.max(6, (item.value / maxVal) * col2Width);
     const col = getColorForEntity(item.entity, state, idx, localUsed);
-    const disp = formatEntityLabel(item.entity, state.abbreviate, state.abbrThreshold);
+    const disp = formatEntityDisplay(item.entity, dataset.entityDetails, state.abbreviate, state.abbrThreshold, isTwoLine);
     const valStr = formatMetricValue(item.value, state.metricUnit, state.suffix);
+    const pctStr = `${item.sharePct.toFixed(1)}%`;
     const op = state.soloEntity ? (state.soloEntity === item.entity ? 1 : 0.18) : 0.96;
 
+    const clipId = `lol-col1-${idx}`;
+    const textX = col1Start + 28;
+    const textClipW = Math.max(40, col1Width - 32);
+    clipDefs += `<clipPath id="${clipId}"><rect x="${textX}" y="${y}" width="${textClipW}" height="${rowH}" /></clipPath>`;
+
+    const col1TextSvg = disp.secondary
+      ? `<text x="${textX}" y="${midY - 2}" font-size="${state.nodeSize}" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>
+         <text x="${textX}" y="${midY + Number(state.nodeSize) + 1}" font-size="${Math.max(8, Number(state.nodeSize) - 1.5)}" font-weight="500" fill="${state.textSecondary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.secondary)}</text>`
+      : `<text x="${textX}" y="${midY + 4}" font-size="${state.nodeSize}" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>`;
+
     svg += `
-      <g class="interactive-el" opacity="${op}" data-entity="${escapeXml(item.entity)}" data-info="${escapeXml(item.entity)} · ${valStr} (${item.sharePct.toFixed(1)}%)">
-        <text x="${box.x + 14}" y="${y + 14}" font-size="10" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">#${idx + 1}</text>
-        <text x="${box.x + 42}" y="${y + 14}" font-size="${state.nodeSize}" font-weight="700" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(disp)}</text>
-        <line x1="${trackStart}" y1="${y + 10}" x2="${trackStart + trackMaxW}" y2="${y + 10}" stroke="${state.borderColor}" stroke-width="2" />
-        <line x1="${trackStart}" y1="${y + 10}" x2="${trackStart + w}" y2="${y + 10}" stroke="${col}" stroke-width="5" stroke-linecap="round" />
-        <circle cx="${trackStart + w}" cy="${y + 10}" r="6" fill="${col}" />
-        <text x="${trackStart + w + 12}" y="${y + 14}" font-size="10" font-weight="700" fill="${state.textCount}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(valStr)} · ${item.sharePct.toFixed(0)}%</text>
+      <g class="interactive-el" opacity="${op}" data-entity="${escapeXml(item.entity)}" data-info="${escapeXml(disp.fullLabel)} · ${valStr} (${pctStr})">
+        <text x="${col1Start}" y="${midY + 4}" font-size="10" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">#${idx + 1}</text>
+        <g clip-path="url(#${clipId})">${col1TextSvg}</g>
+
+        <line x1="${col2Start}" y1="${midY}" x2="${col2End}" y2="${midY}" stroke="${state.borderColor}" stroke-width="1.5" opacity="0.55" />
+        <line x1="${col2Start}" y1="${midY}" x2="${col2Start + w}" y2="${midY}" stroke="${col}" stroke-width="5" stroke-linecap="round" />
+        <circle cx="${col2Start + w}" cy="${midY}" r="5.5" fill="${col}" />
+
+        <text x="${col3Right}" y="${midY + 4}" text-anchor="end" font-size="10" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.subheader}', sans-serif">${escapeXml(valStr)} <tspan fill="${state.textSecondary}" font-weight="500">(${pctStr})</tspan></text>
       </g>
     `;
   });
 
-  return { height: list.length * rowH + 22, svg };
+  return { height: list.length * rowH + 22, svg: `<defs>${clipDefs}</defs>${svg}` };
 }
 
 function layoutSquarifiedTreemap(items, x, y, w, h) {
@@ -424,6 +578,8 @@ function renderTreemapBlock(dataset, state, box, topN = 12) {
   const items = dataset.rankedTotals.slice(0, topN);
   if (!items.length) return { height: 140, svg: "" };
 
+  const fonts = getFonts(state);
+  const isTwoLine = dataset.dimension === "track" || dataset.dimension === "album";
   const padX = box.x + 14;
   const padY = box.y + 8;
   const mapW = box.width - 28;
@@ -431,34 +587,50 @@ function renderTreemapBlock(dataset, state, box, topN = 12) {
   const rects = layoutSquarifiedTreemap(items, padX, padY, mapW, mapH);
   const localUsed = new Set(Object.values(state.entityColors));
 
+  let clipDefs = "";
   let svg = "";
   rects.forEach((r, idx) => {
     const col = getColorForEntity(r.entity, state, idx, localUsed);
     const op = state.soloEntity ? (state.soloEntity === r.entity ? 1 : 0.18) : 0.92;
-    const disp = formatEntityLabel(r.entity, state.abbreviate, state.abbrThreshold);
+    const disp = formatEntityDisplay(r.entity, dataset.entityDetails, state.abbreviate, state.abbrThreshold, isTwoLine);
     const valStr = formatMetricValue(r.value, state.metricUnit, state.suffix);
-    const showText = r.rw > 46 && r.rh > 32;
+    const showText = r.rw > 48 && r.rh > 34;
+
+    const clipId = `trm-clip-${idx}`;
+    clipDefs += `<clipPath id="${clipId}"><rect x="${r.rx + 4}" y="${r.ry + 4}" width="${Math.max(4, r.rw - 8)}" height="${Math.max(4, r.rh - 8)}" /></clipPath>`;
+
+    let innerLabel = "";
+    if (showText) {
+      if (disp.secondary && r.rh > 48) {
+        innerLabel = `
+          <text x="${r.rx + 10}" y="${r.ry + 20}" font-size="10.5" font-weight="800" fill="#090D16" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>
+          <text x="${r.rx + 10}" y="${r.ry + 33}" font-size="9" font-weight="600" fill="#1E293B" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.secondary)}</text>
+          <text x="${r.rx + 10}" y="${r.ry + 46}" font-size="8.5" font-weight="700" fill="#0F172A" font-family="'${fonts.subheader}', sans-serif">${escapeXml(valStr)} (${r.sharePct.toFixed(0)}%)</text>
+        `;
+      } else {
+        innerLabel = `
+          <text x="${r.rx + 10}" y="${r.ry + 20}" font-size="10.5" font-weight="800" fill="#090D16" font-family="'${fonts.body}', sans-serif">${escapeXml(disp.primary)}</text>
+          <text x="${r.rx + 10}" y="${r.ry + 34}" font-size="9" font-weight="700" fill="#0F172A" font-family="'${fonts.subheader}', sans-serif">${escapeXml(valStr)} (${r.sharePct.toFixed(0)}%)</text>
+        `;
+      }
+    }
 
     svg += `
-      <g class="interactive-el" opacity="${op}" data-entity="${escapeXml(r.entity)}" data-info="${escapeXml(r.entity)} · ${valStr} (${r.sharePct.toFixed(1)}%)">
+      <g class="interactive-el" opacity="${op}" data-entity="${escapeXml(r.entity)}" data-info="${escapeXml(disp.fullLabel)} · ${valStr} (${r.sharePct.toFixed(1)}%)">
         <rect x="${r.rx + 1.5}" y="${r.ry + 1.5}" width="${Math.max(2, r.rw - 3)}" height="${Math.max(2, r.rh - 3)}" rx="6" fill="${col}" />
-        ${
-          showText
-            ? `<text x="${r.rx + 10}" y="${r.ry + 20}" font-size="10.5" font-weight="800" fill="#090D16" font-family="'${state.fontFamily}', sans-serif">${escapeXml(disp)}</text>
-               <text x="${r.rx + 10}" y="${r.ry + 34}" font-size="9" font-weight="700" fill="#0F172A" font-family="'${state.fontFamily}', sans-serif">${escapeXml(valStr)} (${r.sharePct.toFixed(0)}%)</text>`
-            : ""
-        }
+        <g clip-path="url(#${clipId})">${innerLabel}</g>
       </g>
     `;
   });
 
-  return { height: mapH + 22, svg };
+  return { height: mapH + 22, svg: `<defs>${clipDefs}</defs>${svg}` };
 }
 
 function renderAlluvialBlock(dataset, state, box) {
   const [s1, s2, s3] = dataset.stages;
   if (!s1.length || !s2.length || !s3.length) return { height: 140, svg: "" };
 
+  const fonts = getFonts(state);
   const stageNames = ["ERA DECADE", "ORIGIN COUNTRY", "PRIMARY GENRE"];
   const stageXs = [box.x + 32, box.x + box.width / 2 - 10, box.x + box.width - 52];
   const topY = box.y + 34;
@@ -495,7 +667,7 @@ function renderAlluvialBlock(dataset, state, box) {
 
   let svg = "";
   stageXs.forEach((x, idx) => {
-    svg += `<text x="${x + nodeW / 2}" y="${topY - 12}" text-anchor="middle" font-size="9.5" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${stageNames[idx]}</text>`;
+    svg += `<text x="${x + nodeW / 2}" y="${topY - 12}" text-anchor="middle" font-size="9.5" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${stageNames[idx]}</text>`;
   });
 
   const drawFlows = (flows, srcMap, dstMap) => {
@@ -526,14 +698,14 @@ function renderAlluvialBlock(dataset, state, box) {
 
   const drawNodes = (map, align) => {
     for (const nd of map.values()) {
-      const disp = formatEntityLabel(nd.name, state.abbreviate, state.abbrThreshold);
+      const disp = formatEntityDisplay(nd.name, null, state.abbreviate, state.abbrThreshold, false).primary;
       const valStr = formatMetricValue(nd.value, state.metricUnit, state.suffix);
       const tx = align === "right" ? nd.x - 6 : nd.x + nodeW + 6;
       const anchor = align === "right" ? "end" : "start";
       svg += `
         <g class="interactive-el" data-entity="${escapeXml(nd.name)}" data-info="${escapeXml(nd.name)} · ${valStr}">
           <rect x="${nd.x}" y="${nd.y0}" width="${nodeW}" height="${nd.h}" rx="3" fill="${nd.color}" />
-          <text x="${tx}" y="${nd.y0 + nd.h / 2 + 3}" text-anchor="${anchor}" font-size="9.5" font-weight="700" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(disp)} (${valStr})</text>
+          <text x="${tx}" y="${nd.y0 + nd.h / 2 + 3}" text-anchor="${anchor}" font-size="9.5" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp)} (${valStr})</text>
         </g>
       `;
     }
@@ -555,6 +727,7 @@ function renderChordBlock(dataset, state, box) {
   ];
   if (allNodes.length < 2) return { height: 140, svg: "" };
 
+  const fonts = getFonts(state);
   const cx = box.x + box.width / 2;
   const cy = box.y + 165;
   const radius = 112;
@@ -583,11 +756,11 @@ function renderChordBlock(dataset, state, box) {
     const lx = cx + (radius + 16) * Math.cos(mid);
     const ly = cy + (radius + 16) * Math.sin(mid);
     const anchor = Math.cos(mid) >= 0 ? "start" : "end";
-    const disp = formatEntityLabel(nd.name, state.abbreviate, state.abbrThreshold);
+    const disp = formatEntityDisplay(nd.name, null, state.abbreviate, state.abbrThreshold, false).primary;
 
     arcsSvg += `
       <path d="M ${x0} ${y0} A ${radius} ${radius} 0 0 1 ${x1} ${y1}" fill="none" stroke="${col}" stroke-width="12" stroke-linecap="round" />
-      <text x="${lx}" y="${ly + 3}" text-anchor="${anchor}" font-size="9.5" font-weight="700" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(disp)}</text>
+      <text x="${lx}" y="${ly + 3}" text-anchor="${anchor}" font-size="9.5" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.body}', sans-serif">${escapeXml(disp)}</text>
     `;
     angleCursor = a1 + padAngle;
   });
@@ -613,6 +786,7 @@ function renderChordBlock(dataset, state, box) {
 }
 
 function renderRadialClockBlock(dataset, state, box) {
+  const fonts = getFonts(state);
   const hourly = dataset.hourly;
   const cx = box.x + box.width / 2;
   const cy = box.y + 165;
@@ -652,19 +826,20 @@ function renderRadialClockBlock(dataset, state, box) {
     if (slot.hour % 3 === 0) {
       const lx = cx + (maxOuterR + 16) * Math.cos(mid);
       const ly = cy + (maxOuterR + 16) * Math.sin(mid);
-      svg += `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="9" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${String(slot.hour).padStart(2, "0")}h</text>`;
+      svg += `<text x="${lx}" y="${ly + 3}" text-anchor="middle" font-size="9" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${String(slot.hour).padStart(2, "0")}h</text>`;
     }
   });
 
   svg += `
-    <text x="${cx}" y="${cy - 2}" text-anchor="middle" font-size="9" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">24H</text>
-    <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">CLOCK</text>
+    <text x="${cx}" y="${cy - 2}" text-anchor="middle" font-size="9" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">24H</text>
+    <text x="${cx}" y="${cy + 10}" text-anchor="middle" font-size="8.5" font-weight="700" fill="${state.textPrimary}" font-family="'${fonts.subheader}', sans-serif">CLOCK</text>
   `;
 
   return { height: 335, svg };
 }
 
 function renderHeatmapBlock(dataset, state, box) {
+  const fonts = getFonts(state);
   const matrix = dataset.matrix;
   const left = box.x + 48;
   const top = box.y + 24;
@@ -681,12 +856,12 @@ function renderHeatmapBlock(dataset, state, box) {
   let svg = "";
   for (let h = 0; h < 24; h += 2) {
     const x = left + h * cellW + cellW / 2;
-    svg += `<text x="${x}" y="${top - 8}" text-anchor="middle" font-size="8.5" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${String(h).padStart(2, "0")}</text>`;
+    svg += `<text x="${x}" y="${top - 8}" text-anchor="middle" font-size="8.5" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${String(h).padStart(2, "0")}</text>`;
   }
 
   matrix.forEach((row, dIdx) => {
     const y = top + dIdx * (cellH + 4);
-    svg += `<text x="${left - 8}" y="${y + 16}" text-anchor="end" font-size="9.5" font-weight="700" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${row.dayName}</text>`;
+    svg += `<text x="${left - 8}" y="${y + 16}" text-anchor="end" font-size="9.5" font-weight="700" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${row.dayName}</text>`;
 
     row.hours.forEach((val, hIdx) => {
       const x = left + hIdx * cellW;
@@ -703,6 +878,7 @@ function renderHeatmapBlock(dataset, state, box) {
 }
 
 export function renderModularWorkbenchSvg(svgEl, blockBundles, state) {
+  const fonts = getFonts(state);
   const W = 1080;
   const padOuter = 36;
   const gridGap = 20;
@@ -714,8 +890,8 @@ export function renderModularWorkbenchSvg(svgEl, blockBundles, state) {
     `${state.startDate} to ${state.endDate} · Metric: ${state.metricUnit === "minutes" ? "Listening Time" : "Play Count"}`;
 
   let bodySvg = `
-    <text x="${W / 2}" y="58" text-anchor="middle" font-size="${state.titleSize}" font-weight="800" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(state.title)}</text>
-    <text x="${W / 2}" y="86" text-anchor="middle" font-size="${state.subtitleSize}" font-weight="500" fill="${state.textSecondary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(subtitle)}</text>
+    <text x="${W / 2}" y="58" text-anchor="middle" font-size="${state.titleSize}" font-weight="800" fill="${state.textPrimary}" font-family="'${fonts.header}', sans-serif">${escapeXml(state.title)}</text>
+    <text x="${W / 2}" y="86" text-anchor="middle" font-size="${state.subtitleSize}" font-weight="500" fill="${state.textSecondary}" font-family="'${fonts.subheader}', sans-serif">${escapeXml(subtitle)}</text>
     <line x1="${padOuter}" y1="108" x2="${W - padOuter}" y2="108" stroke="${state.borderColor}" stroke-width="1.2" />
   `;
 
@@ -745,7 +921,7 @@ export function renderModularWorkbenchSvg(svgEl, blockBundles, state) {
     if (block.model === "kpi_cards") {
       rendered = renderKpiBlock(dataset, state, contentBox);
     } else if (block.model === "inverted_sankey") {
-      rendered = renderInvertedSankeyBlock(dataset, state, contentBox);
+      rendered = renderInvertedSankeyBlock(dataset, state, contentBox, block);
     } else if (block.model === "bump_chart") {
       rendered = renderBumpBlock(dataset, state, contentBox);
     } else if (block.model === "streamgraph") {
@@ -767,7 +943,7 @@ export function renderModularWorkbenchSvg(svgEl, blockBundles, state) {
     const cardH = rendered.height + 54;
     bodySvg += `
       <rect x="${boxX}" y="${cursorY}" width="${boxW}" height="${cardH}" rx="14" fill="${state.cardColor}" stroke="${state.borderColor}" stroke-width="1.2" />
-      <text x="${boxX + 20}" y="${cursorY + 28}" font-size="13" font-weight="800" fill="${state.textPrimary}" font-family="'${state.fontFamily}', sans-serif">${escapeXml(cardTitle)}</text>
+      <text x="${boxX + 20}" y="${cursorY + 28}" font-size="13.5" font-weight="800" fill="${state.textPrimary}" font-family="'${fonts.header}', sans-serif">${escapeXml(cardTitle)}</text>
       <line x1="${boxX + 20}" y1="${cursorY + 38}" x2="${boxX + boxW - 20}" y2="${cursorY + 38}" stroke="${state.borderColor}" stroke-width="1" />
       ${rendered.svg}
     `;
