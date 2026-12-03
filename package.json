@@ -1,8 +1,16 @@
 {
-  "name": "neecap-music-studio",
-  "private": true,
+  "name": "neecap-music",
   "version": "1.0.0",
+  "private": true,
+  "description": "Neecap Music - Personal Music Analytics and Visualization Studio",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy"
+  },
   "dependencies": {
     "@neondatabase/serverless": "^0.10.4"
+  },
+  "devDependencies": {
+    "wrangler": "^3.99.0"
   }
 }

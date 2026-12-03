@@ -1,0 +1,11 @@
+name = "neecap-music"
+main = "src/index.js"
+compatibility_date = "2025-01-15"
+
+[assets]
+directory = "./public"
+binding = "ASSETS"
+
+# Required secrets (configure via `npx wrangler secret put <NAME>` or Cloudflare Dashboard):
+# - DATABASE_URL
+# - ADMIN_PIN
